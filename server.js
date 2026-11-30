@@ -349,11 +349,17 @@ async function handle(req, res) {
     return send(res, 200, publicService(service));
   }
 
-  const match = url.pathname.match(/^\/api\/services\/([^/]+)\/(start|stop|restart)$/);
+  const match = url.pathname.match(/^\/api\/services\/([^/]+)\/(start|stop|restart|clear-logs)$/);
   if (req.method === "POST" && match) {
     const [, id, action] = match;
     const service = services.find(s => s.id === id);
     if (!service) return send(res, 404, { error: "Service not found." });
+
+    if (action === "clear-logs") {
+      service.logs = [];
+      broadcast({ type: "logs-cleared", id });
+      return send(res, 200, { ok: true });
+    }
 
     if (action === "stop") {
       await stopService(id);

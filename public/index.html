@@ -2442,11 +2442,18 @@ function filterLogs() {
   if (active) renderLogConsole(active, deriveServiceMeta(active), false);
 }
 
-function clearActiveTerminal() {
+async function clearActiveTerminal() {
   const active = services.find(s => s.id === activeServiceId);
-  if (active) active.logs = [];
-  renderActiveDetails(true);
-  toast('Console output cleared', 'info');
+  if (!active) return;
+  try {
+    await api(`/api/services/${active.id}/clear-logs`, 'POST');
+    active.logs = [];
+    unreadServices.delete(active.id);
+    renderActiveDetails(true);
+    toast('Console output cleared', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 async function copyAllLogs() {
@@ -2663,6 +2670,11 @@ function initEvents() {
     try {
       const data = JSON.parse(e.data);
       if (data.type === 'log') appendLogLineToActiveTerminal(data.id, data.line);
+      else if (data.type === 'logs-cleared') {
+        const svc = services.find(s => s.id === data.id);
+        if (svc) svc.logs = [];
+        if (data.id === activeServiceId) renderActiveDetails(true);
+      }
       else if (data.type === 'changed') refreshServices();
     } catch {}
   };
