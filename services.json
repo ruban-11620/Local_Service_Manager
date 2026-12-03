@@ -28,5 +28,11 @@
     "name": "File storage",
     "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\CommonLibrary-Service\\filestorage-service",
     "command": "npm start"
+  },
+  {
+    "id": "2a4e259c-4bda-451b-a578-a86665874d82",
+    "name": "Tickting service",
+    "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\ticketing_system_service",
+    "command": "npm start"
   }
 ]

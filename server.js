@@ -63,9 +63,13 @@ function writePidFile(extraPidsMap) {
 }
 
 function trackDescendants(id, child) {
-  if (process.platform !== "win32" || !child?.pid) return;
+  if (!child?.pid) return;
   setTimeout(() => {
     if (processes.get(id) !== child) return;
+    if (process.platform !== "win32") {
+      sampleProcessMetrics();
+      return;
+    }
     execFile("powershell", [
       "-NoProfile", "-NonInteractive", "-Command",
       `$q = @(${Number(child.pid)}); $all = @(); while ($q.Count -gt 0) { $cur = $q[0]; $q = @($q | Select-Object -Skip 1); $ch = Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $cur) -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessId; foreach ($c in $ch) { $all += $c; $q += $c } }; $all -join ','`
@@ -76,9 +80,105 @@ function trackDescendants(id, child) {
         child._descendants = pids;
         writePidFile();
       }
+      sampleProcessMetrics();
     });
   }, 1500);
 }
+
+let metricsSampling = false;
+function sampleProcessMetrics() {
+  if (metricsSampling || processes.size === 0) return;
+  const targets = [];
+  for (const [id, child] of processes.entries()) {
+    if (child?.pid) targets.push({ id, pid: Number(child.pid), child });
+  }
+  if (targets.length === 0) return;
+  metricsSampling = true;
+
+  const applySample = (byPid, childrenByParent) => {
+    const metrics = {};
+    let pidFileChanged = false;
+    for (const { id, pid, child } of targets) {
+      if (processes.get(id) !== child) continue;
+      const seen = new Set();
+      const queue = [pid];
+      let totalBytes = 0;
+      const descendants = [];
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        const info = byPid.get(cur);
+        if (info) totalBytes += info.bytes;
+        if (cur !== pid) descendants.push(cur);
+        const kids = childrenByParent.get(cur);
+        if (kids) {
+          for (const k of kids) if (!seen.has(k)) queue.push(k);
+        }
+      }
+      child._memoryBytes = totalBytes;
+      child._pidCount = seen.has(pid) && byPid.has(pid) ? seen.size : descendants.length;
+      if (descendants.length > 0) {
+        const prevKey = (child._descendants || []).join(",");
+        const nextKey = descendants.join(",");
+        if (prevKey !== nextKey) {
+          child._descendants = descendants;
+          pidFileChanged = true;
+        }
+      }
+      metrics[id] = { memoryBytes: child._memoryBytes, pidCount: child._pidCount };
+    }
+    if (pidFileChanged) writePidFile();
+    if (Object.keys(metrics).length > 0) broadcast({ type: "metrics", metrics });
+  };
+
+  if (process.platform === "win32") {
+    execFile("powershell", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId),$($_.WorkingSetSize)\" }"
+    ], { encoding: "utf8", windowsHide: true, timeout: 6000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      metricsSampling = false;
+      if (err || !stdout) return;
+      const byPid = new Map();
+      const childrenByParent = new Map();
+      for (const line of stdout.split(/\r?\n/)) {
+        const parts = line.trim().split(",");
+        if (parts.length !== 3) continue;
+        const pid = Number(parts[0]);
+        const ppid = Number(parts[1]);
+        const bytes = Number(parts[2]) || 0;
+        if (!pid) continue;
+        byPid.set(pid, { ppid, bytes });
+        if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+        childrenByParent.get(ppid).push(pid);
+      }
+      applySample(byPid, childrenByParent);
+    });
+  } else {
+    execFile("ps", ["-eo", "pid=,ppid=,rss="], { encoding: "utf8", timeout: 4000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      metricsSampling = false;
+      if (err || !stdout) return;
+      const byPid = new Map();
+      const childrenByParent = new Map();
+      for (const line of stdout.split(/\r?\n/)) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 3) continue;
+        const pid = Number(parts[0]);
+        const ppid = Number(parts[1]);
+        const bytes = (Number(parts[2]) || 0) * 1024;
+        if (!pid) continue;
+        byPid.set(pid, { ppid, bytes });
+        if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+        childrenByParent.get(ppid).push(pid);
+      }
+      applySample(byPid, childrenByParent);
+    });
+  }
+}
+
+setInterval(() => {
+  if (processes.size > 0) sampleProcessMetrics();
+}, 3000);
 
 function clearPidFile() {
   try {
@@ -173,12 +273,15 @@ function log(id, message) {
 }
 
 function publicService(s) {
+  const proc = processes.get(s.id);
   return {
     id: s.id,
     name: s.name,
     cwd: s.cwd,
     command: s.command || "npm start",
-    status: processes.has(s.id) ? "running" : "stopped",
+    status: proc ? "running" : "stopped",
+    memoryBytes: proc ? (proc._memoryBytes ?? null) : null,
+    pidCount: proc ? (proc._pidCount ?? 0) : 0,
     logs: s.logs || []
   };
 }
@@ -227,6 +330,7 @@ function startService(service) {
   processes.set(service.id, child);
   writePidFile();
   trackDescendants(service.id, child);
+  setTimeout(() => sampleProcessMetrics(), 500);
 
   child.stdout?.on("data", data => log(service.id, data.toString()));
   child.stderr?.on("data", data => log(service.id, data.toString()));
@@ -409,8 +513,15 @@ async function handle(req, res) {
       return send(res, 403, { error: "Forbidden" });
     }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, { error: "Not found" });
-    const ext = path.extname(file);
-    res.writeHead(200, { "Content-Type": ext === ".html" ? "text/html; charset=utf-8" : "text/plain" });
+    const ext = path.extname(file).toLowerCase();
+    const mimeTypes = {
+      ".html": "text/html; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".js": "application/javascript; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".json": "application/json; charset=utf-8"
+    };
+    res.writeHead(200, { "Content-Type": mimeTypes[ext] || "text/plain; charset=utf-8" });
     return fs.createReadStream(file).pipe(res);
   }
 
