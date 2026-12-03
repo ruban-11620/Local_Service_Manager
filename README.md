@@ -1,30 +1,116 @@
 # Local Service Manager
 
-A small local-only dashboard to add, start, stop, and view logs for multiple Node.js repositories using `npm start`.
+A zero-dependency, local-only Node.js dashboard to launch, stop, restart, configure, and monitor multiple local development services and their live console output from one place.
+
+---
 
 ## Requirements
-- Node.js installed
-- Each service repository has a `package.json` with a `start` script
-- Dependencies already installed in each repository (`npm install`)
 
-## Run on Windows
-1. Extract this folder somewhere convenient.
-2. Open PowerShell or Command Prompt in this folder.
-3. Run: `node server.js`
-4. Open: http://127.0.0.1:4173
+- **Node.js** (v18 or newer recommended)
+- Each service repository you add should already have its dependencies installed (for example, `npm install` completed in that repo)
+- If a service uses the default `npm start` command, its folder must contain a `package.json` with a `start` script (custom commands such as `npm run dev` or `node index.js` are also supported)
 
-No npm packages are required by this dashboard.
+No `npm install` is required in this folder — `server.js` uses only built-in Node.js modules.
 
-## Add your services
-For each service, enter a display name and the absolute path to the repository root (the folder containing `package.json`), for example:
-`D:\Adams\common-service`
+---
 
-The dashboard always runs `npm start` in that folder. Added services are stored in `services.json`.
+## Quick Start
 
-## Notes and limitations
-- The dashboard binds only to 127.0.0.1 and is intended for local use. Do not expose it to your LAN or the internet.
-- It does not execute arbitrary commands; it only runs `npm start`.
-- Stop uses Windows `taskkill /T /F` on Windows to stop the process tree. On Linux/macOS it sends SIGTERM to the process group.
-- Logs are kept in memory for the current manager session and the latest 500 lines per service.
-- Closing the dashboard browser tab does not stop services. Stop services from the dashboard before closing the Node manager.
-- This is a minimal starter utility, not a production process supervisor. For critical services, use PM2 or a dedicated supervisor.
+### Option 1: One-Click Launch on Windows (`.bat` file)
+
+This repository includes [`start-manager.bat`](./start-manager.bat) for instant one-click startup:
+
+```bat
+@echo off
+cd /d "%~dp0"
+
+start "" http://127.0.0.1:4173
+
+node server.js
+
+pause
+```
+
+- **Double-click `start-manager.bat`** inside the project folder to open `http://127.0.0.1:4173` in your default browser and start `server.js`.
+- `cd /d "%~dp0"` automatically switches into whichever folder holds `start-manager.bat`, so it works anywhere without editing paths.
+
+#### Put a One-Click Launcher on Your Desktop
+
+If you want a `.bat` file directly on your Desktop (or in another folder), either:
+- Right-click `start-manager.bat` -> **Send to** -> **Desktop (create shortcut)**, **or**
+- Create a `.bat` file on your Desktop and replace the folder path with your actual project location:
+
+```bat
+@echo off
+cd /d "D:\path\to\local-service-manager"
+
+start "" http://127.0.0.1:4173
+
+node server.js
+
+pause
+```
+
+> **Tip:** Leave the terminal window open while using the dashboard. Closing the terminal stops `server.js` and terminates all services started by it.
+
+---
+
+### Option 2: Run Manually from Terminal (Windows / macOS / Linux)
+
+1. Open PowerShell, Command Prompt, or your terminal in the project folder:
+   ```powershell
+   cd path\to\local-service-manager
+   ```
+2. Start the manager:
+   ```powershell
+   node server.js
+   ```
+3. Open your browser to:
+   ```text
+   http://127.0.0.1:4173
+   ```
+
+---
+
+## Adding & Managing Services
+
+1. Click **New service** in the top-right bar.
+2. Fill in:
+   - **Service name**: Display name shown in the sidebar and detail header (for example, `Auth Service`).
+   - **Repository folder (absolute path)**: Full path to the project root (for example, `D:\Projects\auth-service`).
+   - **Start command**: Defaults to `npm start`, or enter any command you run in that repo (`npm run dev`, `node app.js`, etc.).
+3. Click **Add service**. Registered services are saved in `services.json`.
+
+### Editing or Removing a Service
+
+- Open the **Configuration** tab to view or edit a service's display name, working directory, or start command.
+- If a service is currently running, **stop it first** before changing its folder path or start command.
+- Removing a service deletes its entry from `services.json` only — your repository files on disk are never touched.
+
+---
+
+## Features
+
+- **Fleet Controls**: Start, stop, or restart individual services, or use **Start all** / **Stop all** from the top bar.
+- **Live Console Output**: Streams real-time `stdout` and `stderr` over Server-Sent Events (latest `500` lines kept in memory per service) with ANSI color rendering, text search with match highlights, log level filtering (`Info`, `Success`, `Warning`, `Error`, `Exit`), line wrap toggle, auto-scroll toggle, one-click **Copy**, and `.log` file download.
+- **Live Process Telemetry**: Tracks Command, Process status (`Running` / `Stopped`), Last exit code, live Uptime, and live **Memory usage** across the entire spawned process tree (sampled every 3 seconds via `Win32_Process` on Windows or `ps` on Linux/macOS).
+- **Lifecycle Activity**: Dedicated **Activity** tab showing recent start, stop, exit, and error events.
+- **Themes & Workspace Preferences**: Click the theme button in the top bar to pick from **9 colourways** (6 dark: `Graphite`, `Obsidian`, `Amber room`, `Nordic`, `Phosphor`, `Crimson lab`; 3 light: `Paper`, `Blueprint`, `Mint paper`), adjust workspace density (`Compact`, `Default`, `Spacious`), change console font size (`12px`, `14px`, `16px`), and toggle line numbers or level tags.
+- **Responsive Layout**: Resizable sidebar on desktop (double-click divider to reset) and a collapsible Services drawer on mobile/tablet screens. Active service and tab state sync to the URL (`?service=...&tab=...`).
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `/` or `Ctrl + K` / `Cmd + K` | Focus service search |
+| `↑` / `↓` | Switch between visible services |
+| `Escape` | Clear focused search or close menus/dialogs |
+
+---
+
+## Notes & Limitations
+
+- **Local-only by design**: `server.js` binds strictly to `127.0.0.1:4173` and has no authentication. Do **not** expose it directly to your LAN or the public internet.
+- **Process lifecycle**: Closing the browser tab leaves your services running, but stopping `server.js` (or closing its terminal window) automatically terminates all child process trees it started. Stale PIDs tracked in `.pids.json` are cleaned up on next startup.
+- **Log retention**: Logs are held in memory for the current manager session (`500` lines max per service) and are not written to disk. Use the download button in the console toolbar if you want to save a `.log` snapshot.
+- **Development utility**: Built for local multi-service development workflows rather than production process supervision (use PM2 or systemd for production workloads).
