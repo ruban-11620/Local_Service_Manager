@@ -1,14 +1,8 @@
 [
   {
     "id": "de6c0d4e-4b69-43c4-9c71-766f4d4ba3b5",
-    "name": "central",
+    "name": "Central",
     "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\CentralizedApp-Service\\BBauthanduseradmin-service-mongo",
-    "command": "npm start"
-  },
-  {
-    "id": "482009c5-317f-4b36-b79e-00c1cea427c9",
-    "name": "Mail_Service",
-    "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\CentralizedApp-Service\\mail_service",
     "command": "npm start"
   },
   {
@@ -33,6 +27,18 @@
     "id": "2a4e259c-4bda-451b-a578-a86665874d82",
     "name": "Tickting service",
     "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\ticketing_system_service",
+    "command": "npm start"
+  },
+  {
+    "id": "b06e86b4-c618-4946-a5fb-210ee5fa5f1e",
+    "name": "Ticketing UI",
+    "cwd": "D:\\Adams\\ABG-PORTAL\\BBFrontendFramework\\projects\\ticketing_system_ui",
+    "command": "npm run ticket"
+  },
+  {
+    "id": "84b5631f-c9f0-419b-9ed8-38bcac790cd6",
+    "name": "Mail Service",
+    "cwd": "D:\\Adams\\ABG-PORTAL\\BBBackendFramwork\\CommonLibrary-Service\\mail_service",
     "command": "npm start"
   }
 ]
