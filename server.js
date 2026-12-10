@@ -15,29 +15,58 @@ let services = [];
 const processes = new Map();
 const clients = new Set();
 
+function normalizeEnv(rawEnv) {
+  if (!rawEnv) return undefined;
+  const out = {};
+  if (typeof rawEnv === "string") {
+    for (const rawLine of rawEnv.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      const val = line.slice(eq + 1).trim();
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) out[key] = val;
+    }
+  } else if (typeof rawEnv === "object" && !Array.isArray(rawEnv)) {
+    for (const [k, v] of Object.entries(rawEnv)) {
+      const key = String(k || "").trim();
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) out[key] = String(v ?? "");
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function loadServices() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
     if (!Array.isArray(raw)) return [];
     // Always initialize runtime-only fields fresh so no service appears "running" on startup
-    return raw.map(s => ({
-      id: s.id,
-      name: s.name,
-      cwd: s.cwd,
-      command: String(s.command || "npm start").trim() || "npm start",
-      logs: []
-    }));
+    return raw.map(s => {
+      const env = normalizeEnv(s.env);
+      return {
+        id: s.id,
+        name: s.name,
+        cwd: s.cwd,
+        command: String(s.command || "npm start").trim() || "npm start",
+        ...(env ? { env } : {}),
+        logs: [],
+        lastExitCode: null,
+        lastExitSignal: null
+      };
+    });
   } catch {
     return [];
   }
 }
 
 function save() {
-  const clean = services.map(({ id, name, cwd, command }) => ({
+  const clean = services.map(({ id, name, cwd, command, env }) => ({
     id,
     name,
     cwd,
-    command: command || "npm start"
+    command: command || "npm start",
+    ...(env && Object.keys(env).length > 0 ? { env } : {})
   }));
   fs.writeFileSync(DATA_FILE, JSON.stringify(clean, null, 2));
 }
@@ -262,14 +291,59 @@ cleanupOrphanPids();
 // Normalize services.json if it previously stored logs or stale lastStatus
 save();
 
+function stripAnsiControl(str) {
+  return String(str || "").replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g, "");
+}
+
 function log(id, message) {
   const service = services.find(s => s.id === id);
   if (!service) return;
   service.logs ||= [];
-  const line = `[${new Date().toLocaleTimeString()}] ${String(message).replace(/\r/g, "")}`;
+  const cleanMsg = String(message).replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/^\n+|\n+$/g, "");
+  if (!cleanMsg || !stripAnsiControl(cleanMsg).trim()) return;
+  const line = `[${new Date().toLocaleTimeString()}] ${cleanMsg}`;
   service.logs.push(line);
   if (service.logs.length > MAX_LOG_LINES) service.logs.splice(0, service.logs.length - MAX_LOG_LINES);
   broadcast({ type: "log", id, line });
+}
+
+function createLineLogger(id) {
+  let buffer = "";
+  let flushTimer = null;
+
+  const emitLine = rawLine => {
+    const cleaned = rawLine.replace(/\r/g, "");
+    if (!stripAnsiControl(cleaned).trim()) return;
+    log(id, cleaned);
+  };
+
+  const flush = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (!buffer) return;
+    const rem = buffer;
+    buffer = "";
+    emitLine(rem);
+  };
+
+  return {
+    push(chunk) {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      buffer += String(chunk || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      const parts = buffer.split("\n");
+      buffer = parts.pop() || "";
+      for (const line of parts) emitLine(line);
+      if (buffer) {
+        flushTimer = setTimeout(flush, 80);
+      }
+    },
+    flush
+  };
 }
 
 function publicService(s) {
@@ -279,7 +353,12 @@ function publicService(s) {
     name: s.name,
     cwd: s.cwd,
     command: s.command || "npm start",
+    env: s.env || {},
     status: proc ? "running" : "stopped",
+    pid: proc ? (proc.pid ?? null) : null,
+    startedAt: proc ? (proc._startedAt ?? null) : null,
+    lastExitCode: s.lastExitCode ?? null,
+    lastExitSignal: s.lastExitSignal ?? null,
     memoryBytes: proc ? (proc._memoryBytes ?? null) : null,
     pidCount: proc ? (proc._pidCount ?? 0) : 0,
     logs: s.logs || []
@@ -316,28 +395,67 @@ function readBody(req) {
   });
 }
 
+function validateServiceCommand(cwd, command) {
+  const pkgPath = path.join(cwd, "package.json");
+  if (/^npm(\.cmd)?\s+start\b/i.test(command)) {
+    if (!fs.existsSync(pkgPath)) {
+      return "No package.json found in that folder. Enter the repository root folder.";
+    }
+    return null;
+  }
+  const runMatch = command.match(/^npm(?:\.cmd)?\s+run\s+([^\s]+)/i);
+  if (runMatch) {
+    if (!fs.existsSync(pkgPath)) {
+      return "No package.json found in that folder for npm run.";
+    }
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      const scriptName = runMatch[1];
+      if (!pkg.scripts || !Object.prototype.hasOwnProperty.call(pkg.scripts, scriptName)) {
+        return `Script "${scriptName}" was not found in package.json.`;
+      }
+    } catch {
+      return "Could not parse package.json in that folder.";
+    }
+  }
+  return null;
+}
+
 function startService(service) {
   if (processes.has(service.id)) return false;
+  if (!service.cwd || !fs.existsSync(service.cwd) || !fs.statSync(service.cwd).isDirectory()) {
+    log(service.id, `ERROR: Directory not found: ${service.cwd || "(empty)"}`);
+    return false;
+  }
   const cmd = String(service.command || "npm start").trim() || "npm start";
+  service.lastExitCode = null;
+  service.lastExitSignal = null;
   log(service.id, `Starting: ${cmd} (${service.cwd})`);
   const child = spawn(cmd, [], {
     cwd: service.cwd,
     shell: true,
     windowsHide: true,
     detached: process.platform !== "win32",
-    env: { ...process.env, FORCE_COLOR: "0" }
+    env: { ...process.env, ...(service.env || {}) }
   });
+  child._startedAt = Date.now();
   processes.set(service.id, child);
   writePidFile();
   trackDescendants(service.id, child);
   setTimeout(() => sampleProcessMetrics(), 500);
 
-  child.stdout?.on("data", data => log(service.id, data.toString()));
-  child.stderr?.on("data", data => log(service.id, data.toString()));
+  const stdoutLogger = createLineLogger(service.id);
+  const stderrLogger = createLineLogger(service.id);
+  child.stdout?.on("data", data => stdoutLogger.push(data.toString()));
+  child.stderr?.on("data", data => stderrLogger.push(data.toString()));
   child.on("error", err => log(service.id, `ERROR: ${err.message}`));
   child.on("close", (code, signal) => {
+    stdoutLogger.flush();
+    stderrLogger.flush();
     if (processes.get(service.id) === child) {
       processes.delete(service.id);
+      service.lastExitCode = code;
+      service.lastExitSignal = signal || null;
       writePidFile();
       log(service.id, `Process exited (code=${code}, signal=${signal || "none"}).`);
       broadcast({ type: "changed" });
@@ -408,16 +526,25 @@ async function handle(req, res) {
     const name = String(body.name || "").trim();
     const rawCwd = String(body.cwd || "").trim();
     const command = String(body.command || "npm start").trim() || "npm start";
+    const env = normalizeEnv(body.env);
     if (!name || !rawCwd) return send(res, 400, { error: "Service name and folder path are required." });
     const cwd = path.resolve(rawCwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
       return send(res, 400, { error: "Directory not found. Enter a valid absolute folder path." });
     }
-    if (/^npm(\.cmd)?\s+start\b/i.test(command) && !fs.existsSync(path.join(cwd, "package.json"))) {
-      return send(res, 400, { error: "No package.json found in that folder. Enter the repository root folder." });
-    }
+    const cmdErr = validateServiceCommand(cwd, command);
+    if (cmdErr) return send(res, 400, { error: cmdErr });
     const id = require("node:crypto").randomUUID();
-    services.push({ id, name, cwd, command, logs: [] });
+    services.push({
+      id,
+      name,
+      cwd,
+      command,
+      ...(env ? { env } : {}),
+      logs: [],
+      lastExitCode: null,
+      lastExitSignal: null
+    });
     save();
     broadcast({ type: "changed" });
     return send(res, 201, publicService(services[services.length - 1]));
@@ -432,22 +559,26 @@ async function handle(req, res) {
     const name = String(body.name ?? service.name).trim();
     const rawCwd = String(body.cwd ?? service.cwd).trim();
     const command = String(body.command ?? service.command ?? "npm start").trim() || "npm start";
+    const hasEnvField = Object.prototype.hasOwnProperty.call(body, "env");
+    const nextEnv = hasEnvField ? normalizeEnv(body.env) : service.env;
 
     if (!name || !rawCwd) return send(res, 400, { error: "Display name and repository path are required." });
     const cwd = path.resolve(rawCwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
       return send(res, 400, { error: "Directory not found. Enter a valid absolute folder path." });
     }
-    if (/^npm(\.cmd)?\s+start\b/i.test(command) && !fs.existsSync(path.join(cwd, "package.json"))) {
-      return send(res, 400, { error: "No package.json found in that folder for npm start." });
-    }
-    if (processes.has(id) && (cwd !== service.cwd || command !== (service.command || "npm start"))) {
-      return send(res, 409, { error: "Stop the service before changing its repository path or start command." });
+    const cmdErr = validateServiceCommand(cwd, command);
+    if (cmdErr) return send(res, 400, { error: cmdErr });
+    const envChanged = hasEnvField && JSON.stringify(nextEnv || {}) !== JSON.stringify(service.env || {});
+    if (processes.has(id) && (cwd !== service.cwd || command !== (service.command || "npm start") || envChanged)) {
+      return send(res, 409, { error: "Stop the service before changing its repository path, start command, or environment variables." });
     }
 
     service.name = name;
     service.cwd = cwd;
     service.command = command;
+    if (nextEnv) service.env = nextEnv;
+    else delete service.env;
     save();
     broadcast({ type: "changed" });
     return send(res, 200, publicService(service));
@@ -472,14 +603,16 @@ async function handle(req, res) {
 
     if (action === "restart") {
       await stopService(id);
-      startService(service);
+      const started = startService(service);
       broadcast({ type: "changed" });
+      if (!started) return send(res, 400, { error: `Failed to start "${service.name}". Check its repository path.` });
       return send(res, 200, { ok: true });
     }
 
     if (processes.has(id)) return send(res, 409, { error: "Service is already running." });
-    startService(service);
+    const started = startService(service);
     broadcast({ type: "changed" });
+    if (!started) return send(res, 400, { error: `Failed to start "${service.name}". Check its repository path.` });
     return send(res, 200, { ok: true });
   }
 
