@@ -95,6 +95,12 @@ pause
 - **Fleet Controls**: Start, stop, or restart individual services, or use **Start all** / **Stop all** from the top bar.
 - **Live Console Output**: Streams real-time `stdout` and `stderr` line-by-line over Server-Sent Events (latest `500` lines kept in memory per service) with ANSI color rendering, clickable URLs (plus a quick **Open** link when a local port is detected), text search with match highlights, log level filtering (`Info`, `Success`, `Warning`, `Error`, `Exit`), line wrap toggle, auto-scroll toggle (auto-pauses when scrolling up), one-click **Copy** (visible filtered lines), and `.log` file download.
 - **Live Process Telemetry**: Tracks Command, Process status (`Running` / `Stopped`), Last exit code, live Uptime, and live **Memory usage** across the entire spawned process tree (sampled every 3 seconds via `Win32_Process` on Windows or `ps` on Linux/macOS).
+- **API Monitor & AI Debugging**: Dedicated **API Monitor** tab per service (`Logs | Configuration | API Monitor | Activity`) powered by a zero-dependency Node.js HTTP preload (`api-preload.js`):
+  - **Opt-in per service**: Toggle **Monitor APIs** in the API Monitor or Configuration tab (and start/restart the service) to inject `NODE_OPTIONS=--require=.../api-preload.js` safely across CommonJS, ESM, and `nodemon`.
+  - **Failure & Abort Detection**: Classifies `2xx`, `3xx`, `4xx`, `5xx`, aborted requests, and client-reported network failures.
+  - **Latency & Payload Diagnostics**: Configurable thresholds (Normal `<300ms`, Moderate `300–1000ms`, Slow `1000–3000ms`, Critical `>=3000ms`), TTFB/write timing, large response warnings, P50/P95/P99 latency, and duplicate API call detection.
+  - **AI Debugging Context**: One-click **Copy AI Context**, **Copy Error Details**, **Copy Request ID**, **Copy Related Logs**, and **Copy Frontend Trace** generating a structured Markdown prompt ready for Codex, Claude Code, or Antigravity.
+  - **Angular Frontend Attribution (Optional)**: See [`examples/angular-integration/README.md`](./examples/angular-integration/README.md) for drop-in `HttpClient` interceptor, `HttpContext` attribution helpers, and automatic localhost `.js.map` source-map resolution.
 - **Lifecycle Activity**: Dedicated **Activity** tab showing recent start, stop, exit, and error events.
 - **Themes & Workspace Preferences**: Click the theme button in the top bar to pick from **9 colourways** (6 dark: `Graphite`, `Obsidian`, `Amber room`, `Nordic`, `Phosphor`, `Crimson lab`; 3 light: `Paper`, `Blueprint`, `Mint paper`), adjust workspace density (`Compact`, `Default`, `Spacious`), change console font size (`12px`, `14px`, `16px`), and toggle line numbers or level tags.
 - **Responsive Layout**: Resizable sidebar on desktop (double-click divider to reset) and a collapsible Services drawer on mobile/tablet screens. Active service and tab state sync to the URL (`?service=...&tab=...`).
@@ -113,5 +119,14 @@ pause
 
 - **Local-only by design**: `server.js` binds strictly to `127.0.0.1:4173` and has no authentication. Do **not** expose it directly to your LAN or the public internet.
 - **Process lifecycle**: Closing the browser tab leaves your services running, but stopping `server.js` (or closing its terminal window) automatically terminates all child process trees it started. Stale PIDs tracked in `.pids.json` are cleaned up on next startup.
-- **Log retention**: Logs are held in memory for the current manager session (`500` lines max per service) and are not written to disk. Use the download button in the console toolbar if you want to save a `.log` snapshot.
+- **Log & API retention**: Console logs (`500` lines max per service) and API Monitor events (`1000` requests max per service by default, configurable) are held in memory and cleared independently. Use the download button in the console toolbar if you want to save a `.log` snapshot.
+- **Sensitive data protection**: `Authorization` headers, cookies, CSRF/API-key headers, and sensitive query parameters (`token`, `password`, `secret`, etc.) are automatically redacted or stripped before storage. Request and response bodies are not captured by default (error JSON snippets are opt-in and capped).
 - **Development utility**: Built for local multi-service development workflows rather than production process supervision (use PM2 or systemd for production workloads).
+
+## Verification & Tests
+
+Run syntax checks and the zero-dependency Node test suite:
+
+```powershell
+node --test tests/api-monitor.test.js
+```

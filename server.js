@@ -2,18 +2,28 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, execFile, execFileSync } = require("node:child_process");
+const { validateBackendEvent, validateFrontendEvent } = require("./api-monitor/request-tracker");
+const { normalizeApiMonitorConfig, ApiEventStore } = require("./api-monitor/event-store");
+const { SourceMapResolver, correlateLogs } = require("./api-monitor/correlation");
+const { filterEventsByWindow, computeStats, detectDuplicates, investigateLatency, generateAiContext } = require("./api-monitor/diagnostics");
 
 const HOST = "127.0.0.1";
-const PORT = 4173;
+const PORT = process.env.LSM_PORT !== undefined && Number.isFinite(Number(process.env.LSM_PORT))
+  ? Number(process.env.LSM_PORT)
+  : 4173;
+let activePort = PORT;
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, "public");
-const DATA_FILE = path.join(ROOT, "services.json");
-const PIDS_FILE = path.join(ROOT, ".pids.json");
+const DATA_FILE = process.env.LSM_DATA_FILE ? path.resolve(process.env.LSM_DATA_FILE) : path.join(ROOT, "services.json");
+const PIDS_FILE = process.env.LSM_PIDS_FILE ? path.resolve(process.env.LSM_PIDS_FILE) : path.join(ROOT, ".pids.json");
+const PRELOAD_SCRIPT = path.join(ROOT, "api-preload.js");
 const MAX_LOG_LINES = 500;
 
 let services = [];
 const processes = new Map();
 const clients = new Set();
+const apiEventStore = new ApiEventStore();
+const sourceMapResolver = new SourceMapResolver();
 
 function normalizeEnv(rawEnv) {
   if (!rawEnv) return undefined;
@@ -37,6 +47,20 @@ function normalizeEnv(rawEnv) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function hasCustomApiMonitorConfig(cfg) {
+  if (!cfg || typeof cfg !== "object") return false;
+  const norm = normalizeApiMonitorConfig(cfg);
+  return norm.enabled ||
+    norm.captureErrorBody ||
+    norm.retentionLimit !== 1000 ||
+    norm.maxBodyBytes !== 2048 ||
+    norm.logWindowMs !== 5000 ||
+    norm.thresholds.normalMaxMs !== 300 ||
+    norm.thresholds.moderateMaxMs !== 1000 ||
+    norm.thresholds.slowMaxMs !== 3000 ||
+    norm.thresholds.largePayloadBytes !== 512 * 1024;
+}
+
 function loadServices() {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
@@ -44,13 +68,23 @@ function loadServices() {
     // Always initialize runtime-only fields fresh so no service appears "running" on startup
     return raw.map(s => {
       const env = normalizeEnv(s.env);
+      const apiMonitor = normalizeApiMonitorConfig(s.apiMonitor);
+      const command = String(s.command || "npm start").trim() || "npm start";
+      apiEventStore.setServiceRuntimeState(s.id, {
+        enabled: apiMonitor.enabled,
+        isRunning: false,
+        command
+      });
       return {
         id: s.id,
         name: s.name,
         cwd: s.cwd,
-        command: String(s.command || "npm start").trim() || "npm start",
+        command,
         ...(env ? { env } : {}),
+        ...(hasCustomApiMonitorConfig(apiMonitor) ? { apiMonitor } : {}),
         logs: [],
+        logMeta: [],
+        detectedPort: null,
         lastExitCode: null,
         lastExitSignal: null
       };
@@ -61,12 +95,13 @@ function loadServices() {
 }
 
 function save() {
-  const clean = services.map(({ id, name, cwd, command, env }) => ({
+  const clean = services.map(({ id, name, cwd, command, env, apiMonitor }) => ({
     id,
     name,
     cwd,
     command: command || "npm start",
-    ...(env && Object.keys(env).length > 0 ? { env } : {})
+    ...(env && Object.keys(env).length > 0 ? { env } : {}),
+    ...(hasCustomApiMonitorConfig(apiMonitor) ? { apiMonitor: normalizeApiMonitorConfig(apiMonitor) } : {})
   }));
   fs.writeFileSync(DATA_FILE, JSON.stringify(clean, null, 2));
 }
@@ -299,11 +334,25 @@ function log(id, message) {
   const service = services.find(s => s.id === id);
   if (!service) return;
   service.logs ||= [];
+  service.logMeta ||= [];
   const cleanMsg = String(message).replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/^\n+|\n+$/g, "");
-  if (!cleanMsg || !stripAnsiControl(cleanMsg).trim()) return;
+  const plain = stripAnsiControl(cleanMsg);
+  if (!cleanMsg || !plain.trim()) return;
   const line = `[${new Date().toLocaleTimeString()}] ${cleanMsg}`;
+  const now = Date.now();
   service.logs.push(line);
+  service.logMeta.push({ ts: now, raw: line, clean: `[${new Date(now).toLocaleTimeString()}] ${plain}` });
   if (service.logs.length > MAX_LOG_LINES) service.logs.splice(0, service.logs.length - MAX_LOG_LINES);
+  if (service.logMeta.length > MAX_LOG_LINES) service.logMeta.splice(0, service.logMeta.length - MAX_LOG_LINES);
+  if (!/\/v1\/traces\b|otlp|tracing initialized/i.test(plain)) {
+    const portMatch = plain.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})/i)
+      || plain.match(/\b(?:listening|running|started)\s+(?:on|at)\s+(?:port\s+|::1:|localhost:|127\.0\.0\.1:|0\.0\.0\.0:)?(\d{4,5})\b/i)
+      || plain.match(/\b(?:listening|running|started)\b[^\n]{0,40}?\bport\s*:?\s*(\d{4,5})\b/i);
+    if (portMatch) {
+      const portNum = Number(portMatch[1]);
+      if (portNum > 0 && portNum <= 65535 && portNum !== activePort && portNum !== 4318) service.detectedPort = portNum;
+    }
+  }
   broadcast({ type: "log", id, line });
 }
 
@@ -348,12 +397,27 @@ function createLineLogger(id) {
 
 function publicService(s) {
   const proc = processes.get(s.id);
+  const apiMonitor = normalizeApiMonitorConfig(s.apiMonitor);
+  const apiState = apiEventStore.getServiceState(s.id);
+  let failedCount = 0;
+  let slowCount = 0;
+  for (const ev of apiState.events) {
+    if (ev.isFailed) failedCount++;
+    if (ev.isSlow) slowCount++;
+  }
   return {
     id: s.id,
     name: s.name,
     cwd: s.cwd,
     command: s.command || "npm start",
     env: s.env || {},
+    apiMonitor,
+    apiMonitorStatus: apiState.status,
+    apiMonitorStatusReason: apiState.statusReason,
+    apiEventCount: apiState.events.length,
+    apiFailedCount: failedCount,
+    apiSlowCount: slowCount,
+    detectedPort: s.detectedPort || null,
     status: proc ? "running" : "stopped",
     pid: proc ? (proc.pid ?? null) : null,
     startedAt: proc ? (proc._startedAt ?? null) : null,
@@ -421,6 +485,46 @@ function validateServiceCommand(cwd, command) {
   return null;
 }
 
+function readNpmrcNodeOptions(cwd) {
+  if (!cwd) return "";
+  try {
+    let dir = path.resolve(cwd);
+    for (let depth = 0; depth < 6; depth++) {
+      const npmrcPath = path.join(dir, ".npmrc");
+      if (fs.existsSync(npmrcPath) && fs.statSync(npmrcPath).isFile()) {
+        const raw = fs.readFileSync(npmrcPath, "utf8");
+        for (const line of raw.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+          const m = trimmed.match(/^node-options\s*=\s*(.+)$/i);
+          if (m) {
+            return m[1].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+          }
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {}
+  return "";
+}
+
+function buildMonitoredNodeOptions(existingNodeOptions, npmrcNodeOptions) {
+  const normalizedPreload = PRELOAD_SCRIPT.replace(/\\/g, "/");
+  const requireFlag = `--require="${normalizedPreload}"`;
+  const stripPreload = str => String(str || "")
+    .replace(/--require=(?:"[^"]*api-preload\.js"|'[^']*api-preload\.js'|\S*api-preload\.js)/g, "")
+    .trim();
+  const parts = [];
+  const npmrcClean = stripPreload(npmrcNodeOptions);
+  const existingClean = stripPreload(existingNodeOptions);
+  if (npmrcClean) parts.push(npmrcClean);
+  if (existingClean && existingClean !== npmrcClean) parts.push(existingClean);
+  parts.push(requireFlag);
+  return parts.join(" ").trim();
+}
+
 function startService(service) {
   if (processes.has(service.id)) return false;
   if (!service.cwd || !fs.existsSync(service.cwd) || !fs.statSync(service.cwd).isDirectory()) {
@@ -428,17 +532,47 @@ function startService(service) {
     return false;
   }
   const cmd = String(service.command || "npm start").trim() || "npm start";
+  const monitorCfg = normalizeApiMonitorConfig(service.apiMonitor);
+  const childEnv = { ...process.env, ...(service.env || {}) };
+  let preloadInjected = false;
+  if (monitorCfg.enabled) {
+    if (fs.existsSync(PRELOAD_SCRIPT)) {
+      const npmrcOpts = readNpmrcNodeOptions(service.cwd);
+      const mergedOpts = buildMonitoredNodeOptions(childEnv.NODE_OPTIONS, npmrcOpts);
+      childEnv.NODE_OPTIONS = mergedOpts;
+      // npm overwrites NODE_OPTIONS when .npmrc specifies node-options=...; npm_config_node_options preserves our preload
+      childEnv.npm_config_node_options = mergedOpts;
+      childEnv.LSM_MONITOR_ENABLED = "1";
+      childEnv.LSM_SERVICE_ID = service.id;
+      childEnv.LSM_SERVICE_NAME = service.name;
+      childEnv.LSM_TELEMETRY_URL = `http://${HOST}:${activePort}/api/telemetry/backend`;
+      childEnv.LSM_CAPTURE_ERROR_BODY = monitorCfg.captureErrorBody ? "1" : "0";
+      childEnv.LSM_MAX_BODY_BYTES = String(monitorCfg.maxBodyBytes);
+      preloadInjected = true;
+      apiEventStore.setServiceRuntimeState(service.id, { enabled: true, isRunning: true, command: cmd, preloadInjected: true });
+    } else {
+      apiEventStore.markServiceUnsupported(service.id, "api-preload.js was not found in the manager directory.");
+    }
+  } else {
+    delete childEnv.LSM_MONITOR_ENABLED;
+    if (String(childEnv.npm_config_node_options || "").includes("api-preload.js")) {
+      delete childEnv.npm_config_node_options;
+    }
+    apiEventStore.setServiceRuntimeState(service.id, { enabled: false, isRunning: true, command: cmd, preloadInjected: false });
+  }
+
   service.lastExitCode = null;
   service.lastExitSignal = null;
-  log(service.id, `Starting: ${cmd} (${service.cwd})`);
+  log(service.id, `Starting: ${cmd} (${service.cwd})${monitorCfg.enabled ? " [API Monitor enabled]" : ""}`);
   const child = spawn(cmd, [], {
     cwd: service.cwd,
     shell: true,
     windowsHide: true,
     detached: process.platform !== "win32",
-    env: { ...process.env, ...(service.env || {}) }
+    env: childEnv
   });
   child._startedAt = Date.now();
+  child._apiMonitorActive = preloadInjected;
   processes.set(service.id, child);
   writePidFile();
   trackDescendants(service.id, child);
@@ -456,6 +590,11 @@ function startService(service) {
       processes.delete(service.id);
       service.lastExitCode = code;
       service.lastExitSignal = signal || null;
+      apiEventStore.setServiceRuntimeState(service.id, {
+        enabled: normalizeApiMonitorConfig(service.apiMonitor).enabled,
+        isRunning: false,
+        command: service.command
+      });
       writePidFile();
       log(service.id, `Process exited (code=${code}, signal=${signal || "none"}).`);
       broadcast({ type: "changed" });
@@ -476,6 +615,14 @@ function stopService(id) {
       if (processes.get(id) === child) {
         processes.delete(id);
         writePidFile();
+      }
+      const svc = services.find(s => s.id === id);
+      if (svc) {
+        apiEventStore.setServiceRuntimeState(id, {
+          enabled: normalizeApiMonitorConfig(svc.apiMonitor).enabled,
+          isRunning: false,
+          command: svc.command
+        });
       }
       broadcast({ type: "changed" });
       resolve(true);
@@ -501,8 +648,149 @@ function stopService(id) {
   });
 }
 
+function getLocalhostCorsHeaders(req) {
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i.test(origin)) {
+    return {
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Vary": "Origin"
+    };
+  }
+  return {};
+}
+
+function sendWithHeaders(res, status, data, extraHeaders = {}) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders
+  });
+  res.end(JSON.stringify(data));
+}
+
+function resolveServiceForFrontendEvent(frontendEvent) {
+  if (frontendEvent.serviceId) {
+    const byId = services.find(s => s.id === frontendEvent.serviceId);
+    if (byId) return { serviceId: byId.id, serviceName: byId.name, config: byId.apiMonitor };
+  }
+  if (frontendEvent.targetPort) {
+    const byPort = services.find(s => s.detectedPort === frontendEvent.targetPort && normalizeApiMonitorConfig(s.apiMonitor).enabled);
+    if (byPort) return { serviceId: byPort.id, serviceName: byPort.name, config: byPort.apiMonitor };
+  }
+  return null;
+}
+
+function maybeResolveSourceMapAsync(serviceId, event) {
+  const ft = event?.frontendTrace;
+  if (!ft || ft.sourceFile || !ft.generatedFile || !ft.generatedLine) return;
+  sourceMapResolver.resolveLocation(ft.generatedFile, ft.generatedLine, ft.generatedColumn).then(resolved => {
+    if (!resolved) return;
+    ft.sourceFile = resolved.sourceFile;
+    ft.line = resolved.line;
+    ft.column = resolved.column;
+    if ((!ft.functionName || ft.functionName === "Unknown") && resolved.symbolName) {
+      ft.functionName = resolved.symbolName;
+    }
+    broadcast({ type: "api-event-updated", serviceId, event });
+  }).catch(() => {});
+}
+
+function filterApiEvents(events, params) {
+  let list = filterEventsByWindow(events, params.get("window") || "all");
+  const statusFilter = params.get("status") || "all";
+  const speedFilter = params.get("speed") || "all";
+  const largeOnly = params.get("largeOnly") === "1";
+  const methodFilter = (params.get("method") || "ALL").toUpperCase();
+  const q = (params.get("q") || "").trim().toLowerCase();
+  const sort = params.get("sort") || "newest";
+
+  list = list.filter(ev => {
+    if (statusFilter === "success" && ev.classification !== "success") return false;
+    if (statusFilter === "redirect" && ev.classification !== "redirect") return false;
+    if (statusFilter === "failed" && !ev.isFailed) return false;
+    if (statusFilter === "client-error" && ev.classification !== "client-error") return false;
+    if (statusFilter === "server-error" && ev.classification !== "server-error") return false;
+    if (statusFilter === "aborted" && ev.classification !== "aborted") return false;
+    if (statusFilter === "network-error" && ev.classification !== "network-error") return false;
+
+    if (speedFilter === "moderate-plus" && !ev.isModerateOrSlower) return false;
+    if (speedFilter === "slow-plus" && !ev.isSlow) return false;
+    if (speedFilter === "critical" && ev.speedClass !== "critical") return false;
+
+    if (largeOnly && !ev.isLargePayload) return false;
+    if (methodFilter !== "ALL" && ev.method !== methodFilter) return false;
+
+    if (q) {
+      const hay = [
+        ev.method,
+        ev.url,
+        ev.path,
+        ev.requestId,
+        String(ev.statusCode ?? ""),
+        ev.errorMessage || "",
+        ev.frontendTrace?.component || "",
+        ev.frontendTrace?.service || "",
+        ev.frontendTrace?.functionName || "",
+        ev.frontendTrace?.sourceFile || ""
+      ].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const sorted = list.slice();
+  if (sort === "slowest") sorted.sort((a, b) => (b.durationMs || 0) - (a.durationMs || 0));
+  else if (sort === "largest") sorted.sort((a, b) => (b.responseSizeBytes || 0) - (a.responseSizeBytes || 0));
+  else if (sort === "status") sorted.sort((a, b) => (b.statusCode || 0) - (a.statusCode || 0));
+  else sorted.sort((a, b) => (b.startTimeMs || 0) - (a.startTimeMs || 0));
+
+  return sorted;
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
+
+  if (req.method === "OPTIONS" && url.pathname === "/api/telemetry/frontend") {
+    const cors = getLocalhostCorsHeaders(req);
+    res.writeHead(204, cors);
+    return res.end();
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/telemetry/backend") {
+    const body = await readBody(req);
+    const knownIds = new Set(services.map(s => s.id));
+    const { event, error } = validateBackendEvent(body, knownIds);
+    if (error) return send(res, 400, { error });
+    const service = services.find(s => s.id === event.serviceId);
+    if (!service) return send(res, 404, { error: "Service not found." });
+    const cfg = normalizeApiMonitorConfig(service.apiMonitor);
+    if (!cfg.enabled) {
+      return send(res, 200, { ok: true, ignored: true });
+    }
+    const stored = apiEventStore.recordBackendEvent(event, { ...cfg, serviceName: service.name });
+    maybeResolveSourceMapAsync(service.id, stored);
+    broadcast({ type: "api-event", serviceId: service.id, event: stored });
+    return send(res, 202, { ok: true, id: stored.id });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/telemetry/frontend") {
+    const cors = getLocalhostCorsHeaders(req);
+    const body = await readBody(req);
+    const { event, error } = validateFrontendEvent(body);
+    if (error) return sendWithHeaders(res, 400, { error }, cors);
+    const result = apiEventStore.recordFrontendEvent(event, resolveServiceForFrontendEvent);
+    if (result.matchedEvent) {
+      maybeResolveSourceMapAsync(result.updatedServiceId, result.matchedEvent);
+      broadcast({
+        type: result.createdNetworkError ? "api-event" : "api-event-updated",
+        serviceId: result.updatedServiceId,
+        event: result.matchedEvent
+      });
+    }
+    return sendWithHeaders(res, 202, { ok: true, correlated: Boolean(result.matchedEvent) }, cors);
+  }
 
   if (req.method === "GET" && url.pathname === "/api/services") {
     return send(res, 200, services.map(publicService));
@@ -535,13 +823,18 @@ async function handle(req, res) {
     const cmdErr = validateServiceCommand(cwd, command);
     if (cmdErr) return send(res, 400, { error: cmdErr });
     const id = require("node:crypto").randomUUID();
+    const apiMonitor = normalizeApiMonitorConfig(body.apiMonitor);
+    apiEventStore.setServiceRuntimeState(id, { enabled: apiMonitor.enabled, isRunning: false, command });
     services.push({
       id,
       name,
       cwd,
       command,
       ...(env ? { env } : {}),
+      ...(hasCustomApiMonitorConfig(apiMonitor) ? { apiMonitor } : {}),
       logs: [],
+      logMeta: [],
+      detectedPort: null,
       lastExitCode: null,
       lastExitSignal: null
     });
@@ -592,6 +885,7 @@ async function handle(req, res) {
 
     if (action === "clear-logs") {
       service.logs = [];
+      service.logMeta = [];
       broadcast({ type: "logs-cleared", id });
       return send(res, 200, { ok: true });
     }
@@ -616,13 +910,151 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
 
+  const apiEventsMatch = url.pathname.match(/^\/api\/services\/([^/]+)\/api-events$/);
+  if (req.method === "GET" && apiEventsMatch) {
+    const id = apiEventsMatch[1];
+    const service = services.find(s => s.id === id);
+    if (!service) return send(res, 404, { error: "Service not found." });
+    const cfg = normalizeApiMonitorConfig(service.apiMonitor);
+    const state = apiEventStore.getServiceState(id);
+    const windowRaw = url.searchParams.get("window") || "all";
+    const windowMs = windowRaw === "all" ? "all" : Number(windowRaw);
+    const stats = computeStats(state.events, windowMs, cfg);
+    const windowedEvents = filterEventsByWindow(state.events, windowMs);
+    const duplicates = detectDuplicates(windowedEvents);
+    const filtered = filterApiEvents(state.events, url.searchParams);
+    return send(res, 200, {
+      serviceId: id,
+      serviceName: service.name,
+      config: cfg,
+      status: state.status,
+      statusReason: state.statusReason,
+      runtime: state.runtime,
+      stats,
+      duplicates,
+      events: filtered
+    });
+  }
+
+  const apiEventDetailMatch = url.pathname.match(/^\/api\/services\/([^/]+)\/api-events\/([^/]+)$/);
+  if (req.method === "GET" && apiEventDetailMatch) {
+    const [, id, eventId] = apiEventDetailMatch;
+    const service = services.find(s => s.id === id);
+    if (!service) return send(res, 404, { error: "Service not found." });
+    const event = apiEventStore.getEventById(id, eventId);
+    if (!event) return send(res, 404, { error: "API event not found." });
+    if (event.frontendTrace && !event.frontendTrace.sourceFile && event.frontendTrace.generatedFile && event.frontendTrace.generatedLine) {
+      const resolved = await sourceMapResolver.resolveLocation(
+        event.frontendTrace.generatedFile,
+        event.frontendTrace.generatedLine,
+        event.frontendTrace.generatedColumn
+      );
+      if (resolved) {
+        event.frontendTrace.sourceFile = resolved.sourceFile;
+        event.frontendTrace.line = resolved.line;
+        event.frontendTrace.column = resolved.column;
+        if ((!event.frontendTrace.functionName || event.frontendTrace.functionName === "Unknown") && resolved.symbolName) {
+          event.frontendTrace.functionName = resolved.symbolName;
+        }
+      }
+    }
+    const cfg = normalizeApiMonitorConfig(service.apiMonitor);
+    const relatedLogs = correlateLogs(event, service.logMeta || [], cfg.logWindowMs);
+    const latency = investigateLatency(event, apiEventStore.getEvents(id), relatedLogs, cfg);
+    const aiContext = generateAiContext(event, service, relatedLogs, latency);
+    return send(res, 200, { event, relatedLogs, latency, aiContext });
+  }
+
+  const clearApiMatch = url.pathname.match(/^\/api\/services\/([^/]+)\/api-events\/clear$/);
+  if (req.method === "POST" && clearApiMatch) {
+    const id = clearApiMatch[1];
+    const service = services.find(s => s.id === id);
+    if (!service) return send(res, 404, { error: "Service not found." });
+    apiEventStore.clearServiceEvents(id);
+    broadcast({ type: "api-events-cleared", id });
+    broadcast({ type: "changed" });
+    return send(res, 200, { ok: true });
+  }
+
+  const monitorCfgMatch = url.pathname.match(/^\/api\/services\/([^/]+)\/api-monitor$/);
+  if ((req.method === "PUT" || req.method === "PATCH") && monitorCfgMatch) {
+    const id = monitorCfgMatch[1];
+    const service = services.find(s => s.id === id);
+    if (!service) return send(res, 404, { error: "Service not found." });
+    const body = await readBody(req);
+    const prevCfg = normalizeApiMonitorConfig(service.apiMonitor);
+    const nextCfg = normalizeApiMonitorConfig({
+      ...prevCfg,
+      ...body,
+      thresholds: {
+        ...prevCfg.thresholds,
+        ...(body.thresholds && typeof body.thresholds === "object" ? body.thresholds : {})
+      }
+    });
+    if (hasCustomApiMonitorConfig(nextCfg)) service.apiMonitor = nextCfg;
+    else delete service.apiMonitor;
+    save();
+    apiEventStore.reclassifyServiceEvents(id, nextCfg);
+    const proc = processes.get(id);
+    const isRunning = Boolean(proc);
+    apiEventStore.setServiceRuntimeState(id, {
+      enabled: nextCfg.enabled,
+      isRunning,
+      command: service.command,
+      preloadInjected: Boolean(proc?._apiMonitorActive)
+    });
+    const restartRequired = isRunning && (
+      (nextCfg.enabled && !proc?._apiMonitorActive) ||
+      prevCfg.enabled !== nextCfg.enabled ||
+      prevCfg.captureErrorBody !== nextCfg.captureErrorBody ||
+      prevCfg.maxBodyBytes !== nextCfg.maxBodyBytes
+    );
+    const state = apiEventStore.getServiceState(id);
+    broadcast({ type: "changed" });
+    return send(res, 200, {
+      config: nextCfg,
+      status: state.status,
+      statusReason: state.statusReason,
+      restartRequired
+    });
+  }
+
   if (req.method === "DELETE" && url.pathname.startsWith("/api/services/")) {
     const id = url.pathname.split("/").pop();
     if (processes.has(id)) return send(res, 409, { error: "Stop the service before removing it." });
     services = services.filter(s => s.id !== id);
+    apiEventStore.deleteService(id);
     save();
     broadcast({ type: "changed" });
     return send(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/api-monitor/enable-backends") {
+    const updated = [];
+    for (const s of services) {
+      const isFrontendDev = /\b(?:nx\s+serve|ng\s+serve|vite|webpack-dev-server)\b/i.test(s.command || "")
+        || /\bui\b/i.test(s.name || "");
+      const prevCfg = normalizeApiMonitorConfig(s.apiMonitor);
+      const nextCfg = normalizeApiMonitorConfig({ ...prevCfg, enabled: !isFrontendDev });
+      if (hasCustomApiMonitorConfig(nextCfg)) s.apiMonitor = nextCfg;
+      else delete s.apiMonitor;
+      const proc = processes.get(s.id);
+      apiEventStore.setServiceRuntimeState(s.id, {
+        enabled: nextCfg.enabled,
+        isRunning: Boolean(proc),
+        command: s.command,
+        preloadInjected: Boolean(proc?._apiMonitorActive)
+      });
+      updated.push({
+        id: s.id,
+        name: s.name,
+        enabled: nextCfg.enabled,
+        restartRequired: Boolean(proc && nextCfg.enabled && !proc._apiMonitorActive)
+      });
+    }
+    save();
+    broadcast({ type: "changed" });
+    return send(res, 200, { ok: true, updated });
   }
 
   if (req.method === "POST" && url.pathname === "/api/start-all") {
@@ -665,7 +1097,8 @@ const server = http.createServer((req, res) => {
   handle(req, res).catch(err => send(res, 500, { error: err.message }));
 });
 server.listen(PORT, HOST, () => {
-  console.log(`Local Service Manager: http://${HOST}:${PORT}`);
+  activePort = server.address()?.port || PORT;
+  console.log(`Local Service Manager: http://${HOST}:${activePort}`);
 });
 
 let shuttingDown = false;

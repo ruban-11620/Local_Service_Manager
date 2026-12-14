@@ -713,9 +713,9 @@ code.measured {
 
 /* LEFT SIDEBAR */
 .sidebar {
-  width: clamp(304px, 27vw, 348px);
-  min-width: 280px;
-  max-width: min(58vw, calc(100vw - 340px));
+  width: clamp(248px, 21vw, 286px);
+  min-width: 228px;
+  max-width: min(50vw, calc(100vw - 380px));
   background: var(--color-paper-2);
   border-right: var(--rule-hair) solid var(--color-rule);
   display: flex;
@@ -724,14 +724,69 @@ code.measured {
   min-height: 0;
   container-type: inline-size;
   container-name: sidebar;
+  transition: width var(--dur-short) var(--ease-out);
+}
+
+.sidebar.is-collapsed {
+  width: 60px !important;
+  min-width: 60px;
+}
+
+.sidebar.is-collapsed .sidebar-heading h2,
+.sidebar.is-collapsed .col-badge,
+.sidebar.is-collapsed .fleet-strip,
+.sidebar.is-collapsed .search-field,
+.sidebar.is-collapsed .filter-tabs,
+.sidebar.is-collapsed .service-card-main,
+.sidebar.is-collapsed .service-card-controls,
+.sidebar.is-collapsed .sidebar-footer {
+  display: none;
+}
+
+.sidebar.is-collapsed .sidebar-top {
+  padding: var(--space-xs);
+  align-items: center;
+}
+
+.sidebar.is-collapsed .sidebar-heading {
+  justify-content: center;
+  width: 100%;
+}
+
+.sidebar.is-collapsed .services-list {
+  padding: var(--space-xs);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xs);
+}
+
+.sidebar.is-collapsed .service-card {
+  grid-template-columns: 1fr;
+  grid-template-areas: "icon";
+  justify-items: center;
+  padding: 6px;
+}
+
+.sidebar.is-collapsed .service-card.has-unread-rail::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-cool);
+}
+
+.sidebar.is-collapsed + .resizer {
+  display: none;
 }
 
 .sidebar-top {
-  padding: var(--space-sm) var(--space-md);
+  padding: var(--space-xs) var(--space-sm);
   border-bottom: var(--rule-hair) solid var(--color-rule);
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
+  gap: var(--space-xs);
 }
 
 .sidebar-heading {
@@ -739,6 +794,12 @@ code.measured {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-xs);
+}
+
+.sidebar-heading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
 }
 
 .sidebar-heading h2 {
@@ -756,27 +817,29 @@ code.measured {
   border: var(--rule-hair) solid var(--color-rule);
 }
 
-/* Hairline-divided fleet strip */
+/* Compact 1-line fleet strip */
 .fleet-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-top: var(--rule-hair) solid var(--color-rule);
-  border-bottom: var(--rule-hair) solid var(--color-rule);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-chip);
+  background: var(--color-paper-3);
 }
 
 .fleet-cell {
-  padding: var(--space-xs) var(--space-sm);
+  padding: 4px 8px;
   border-right: var(--rule-hair) solid var(--color-rule);
   display: flex;
-  flex-direction: column;
-  gap: var(--space-3xs);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2xs);
   min-width: 0;
 }
 .fleet-cell:last-child {
   border-right: none;
 }
 .fleet-cell-val {
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   font-weight: 500;
   line-height: 1.2;
   color: var(--color-ink);
@@ -785,7 +848,7 @@ code.measured {
   color: var(--color-ok);
 }
 .fleet-cell-label {
-  font-size: var(--text-xs);
+  font-size: 11px;
   color: var(--color-muted);
 }
 
@@ -909,17 +972,31 @@ code.measured {
   color: var(--color-cool);
 }
 
-/* Service List (Hairline-divided instrument items) */
+/* Service List (Single-column compact instrument list unless explicitly widened) */
 .services-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
   grid-auto-rows: max-content;
   align-content: start;
-  gap: var(--list-gap);
+  gap: 6px;
+}
+
+@container sidebar (max-width: 280px) {
+  .service-card {
+    padding: 7px 8px;
+    column-gap: 8px;
+  }
+  .service-card-path {
+    display: none;
+  }
+  .service-icon-box {
+    width: 30px;
+    height: 30px;
+  }
 }
 
 .service-card {
@@ -1419,6 +1496,12 @@ code.measured {
 }
 .tab-pane.active {
   display: flex;
+}
+#tabPane-api-monitor,
+#tabPane-config,
+#tabPane-activity {
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 /* Telemetry Strip (Console hairline panels cut from one surface) */
@@ -2408,11 +2491,37 @@ dialog.modal-dialog::backdrop {
   .mobile-drawer-bar {
     display: flex;
   }
-  .sidebar {
-    width: 100%;
+  .sidebar,
+  .sidebar.is-collapsed {
+    width: 100% !important;
+    min-width: 0;
     max-width: none;
     border-right: none;
     border-bottom: none;
+    display: none;
+  }
+  .sidebar.is-collapsed .sidebar-heading h2,
+  .sidebar.is-collapsed .fleet-strip,
+  .sidebar.is-collapsed .search-field,
+  .sidebar.is-collapsed .filter-tabs,
+  .sidebar.is-collapsed .service-card-main,
+  .sidebar.is-collapsed .service-card-controls,
+  .sidebar.is-collapsed .sidebar-footer {
+    display: flex;
+  }
+  .sidebar.is-collapsed .fleet-strip {
+    display: grid;
+  }
+  .sidebar.is-collapsed .service-card {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "icon title controls" "icon meta meta" "icon path path";
+    justify-items: stretch;
+    padding: var(--card-pad);
+  }
+  .sidebar.is-collapsed .service-card-main {
+    display: contents;
+  }
+  #btnToggleSidebar {
     display: none;
   }
   .sidebar.mobile-open {
@@ -2518,6 +2627,7 @@ dialog.modal-dialog::backdrop {
 }
 
 </style>
+<link rel="stylesheet" href="/api-monitor.css">
 <script>
 (function () {
   try {
@@ -2597,7 +2707,12 @@ dialog.modal-dialog::backdrop {
     <div class="sidebar-top">
       <div class="sidebar-heading">
         <h2>Services</h2>
-        <span class="col-badge measured" id="colBadge">1 col</span>
+        <div class="sidebar-heading-actions">
+          <span class="col-badge measured" id="colBadge">1 col</span>
+          <button type="button" class="btn btn-quiet btn-icon-sm" id="btnToggleSidebar" onclick="toggleDesktopSidebar()" title="Collapse sidebar (Ctrl+B)" aria-label="Collapse sidebar">
+            <span class="icon icon-sm" id="sidebarToggleIcon"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg></span>
+          </button>
+        </div>
       </div>
 
       <div class="fleet-strip">
@@ -2696,6 +2811,11 @@ dialog.modal-dialog::backdrop {
       <button type="button" role="tab" aria-selected="false" class="nav-tab" id="tabBtn-config" onclick="switchTab('config')">
         <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></span>
         Configuration
+      </button>
+      <button type="button" role="tab" aria-selected="false" class="nav-tab" id="tabBtn-api-monitor" onclick="switchTab('api-monitor')">
+        <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg></span>
+        API Monitor
+        <span class="tab-count measured" id="apiMonitorCount" hidden>0</span>
       </button>
       <button type="button" role="tab" aria-selected="false" class="nav-tab" id="tabBtn-activity" onclick="switchTab('activity')">
         <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg></span>
@@ -2800,7 +2920,12 @@ dialog.modal-dialog::backdrop {
       <div class="panel-card" id="configContent"></div>
     </div>
 
-    <!-- TAB 3: ACTIVITY -->
+    <!-- TAB 3: API MONITOR -->
+    <div class="tab-pane" id="tabPane-api-monitor" role="tabpanel" aria-labelledby="tabBtn-api-monitor">
+      <div id="apiMonitorContent"></div>
+    </div>
+
+    <!-- TAB 4: ACTIVITY -->
     <div class="tab-pane" id="tabPane-activity" role="tabpanel" aria-labelledby="tabBtn-activity">
       <div class="panel-card" id="activityContent"></div>
     </div>
@@ -2913,9 +3038,14 @@ function extractServiceUrl(service) {
   const logs = service.logs || [];
   for (let i = logs.length - 1; i >= 0; i--) {
     const clean = stripAnsi(logs[i]);
-    const m = clean.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{2,5})(?:\/[^\s"'<>)]*)?/i);
-    if (m) {
+    if (/\/v1\/traces\b|otlp|tracing initialized/i.test(clean)) continue;
+    const m = clean.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})(?:\/[^\s"'<>)]*)?/i);
+    if (m && !/:4318\b/.test(m[0])) {
       return m[0].replace('0.0.0.0', '127.0.0.1');
+    }
+    const hostPort = clean.match(/\b(?:listening|running|started)\s+(?:on|at)\s+(?:port\s+)?(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|\[::1\]):)?(\d{4,5})\b/i);
+    if (hostPort && Number(hostPort[1]) !== 4318) {
+      return `http://127.0.0.1:${hostPort[1]}`;
     }
   }
   return null;
@@ -3025,7 +3155,7 @@ function readUrlState() {
     const svc = params.get('service');
     const tab = params.get('tab');
     if (svc) activeServiceId = svc;
-    if (tab && ['logs', 'config', 'activity'].includes(tab)) currentTab = tab;
+    if (tab && ['logs', 'config', 'api-monitor', 'activity'].includes(tab)) currentTab = tab;
   } catch {}
 }
 
@@ -3365,7 +3495,7 @@ function renderServiceCards() {
     const meta = deriveServiceMeta(s);
 
     return `
-      <article class="service-card ${isActive ? 'active' : ''} ${isRunning ? 'is-running' : ''}" data-service-id="${s.id}" tabindex="0" onclick="selectService('${s.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectService('${s.id}');}">
+      <article class="service-card ${isActive ? 'active' : ''} ${isRunning ? 'is-running' : ''} ${hasUnread ? 'has-unread-rail' : ''}" data-service-id="${s.id}" title="${escHtml(s.name)} (${isRunning ? 'Running' : 'Stopped'})${s.apiMonitor?.enabled ? ' · API Monitor' : ''}" tabindex="0" onclick="selectService('${s.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectService('${s.id}');}">
         <div class="service-icon-box">
           <span class="icon">${getServiceIconSvg(s.name)}</span>
         </div>
@@ -3376,6 +3506,7 @@ function renderServiceCards() {
           </div>
           <div class="service-card-meta">
             <span class="service-card-status ${isRunning ? 'running' : 'stopped'}">${isRunning ? 'Running' : 'Stopped'}</span>
+            ${s.apiMonitor?.enabled ? `<span class="tag" data-api-badge-id="${s.id}" style="font-size:10px; padding:0 5px;">API${(s.apiFailedCount || 0) > 0 ? ` · ${s.apiFailedCount} err` : ((s.apiEventCount || 0) > 0 ? ` · ${s.apiEventCount}` : '')}</span>` : ''}
             ${isRunning ? `<span class="service-card-uptime measured" data-uptime-id="${s.id}">${escHtml(meta.uptime)}</span>` : ''}
             ${isRunning && typeof s.memoryBytes === 'number' && s.memoryBytes > 0 ? `<span class="service-card-ram measured" data-ram-id="${s.id}">${escHtml(formatBytes(s.memoryBytes))}</span>` : (isRunning ? `<span class="service-card-ram measured" data-ram-id="${s.id}"></span>` : '')}
           </div>
@@ -3410,20 +3541,26 @@ function selectService(id) {
     toggleMobileSidebar(false);
   }
   syncUrlState();
+  if (window.ApiMonitor) window.ApiMonitor.onServiceSelected(id);
   renderServiceCards();
   renderActiveDetails(true);
 }
 
 function switchTab(tab) {
   currentTab = tab;
-  ['logs', 'config', 'activity'].forEach(t => {
+  ['logs', 'config', 'api-monitor', 'activity'].forEach(t => {
     const btn = $(`tabBtn-${t}`);
+    if (!btn) return;
     btn.classList.toggle('active', t === tab);
     btn.setAttribute('aria-selected', String(t === tab));
-    $(`tabPane-${t}`).classList.toggle('active', t === tab);
+    const pane = $(`tabPane-${t}`);
+    if (pane) pane.classList.toggle('active', t === tab);
   });
   syncUrlState();
   renderSecondaryTabs();
+  if (tab === 'api-monitor' && window.ApiMonitor) {
+    window.ApiMonitor.onTabActivated();
+  }
 }
 
 function renderActiveDetails(forceScroll = false) {
@@ -3498,6 +3635,17 @@ function renderActiveDetails(forceScroll = false) {
     actBadge.hidden = true;
   }
 
+  const apimBadge = $('apiMonitorCount');
+  if (apimBadge) {
+    if ((active.apiFailedCount || 0) > 0) {
+      apimBadge.textContent = active.apiFailedCount;
+      apimBadge.classList.add('has-alerts');
+      apimBadge.hidden = false;
+    } else {
+      apimBadge.hidden = true;
+    }
+  }
+
   renderLogConsole(active, meta, forceScroll);
   renderSecondaryTabs();
 }
@@ -3542,6 +3690,7 @@ function renderSecondaryTabs() {
   const active = services.find(s => s.id === activeServiceId);
   if (!active) {
     $('configContent').innerHTML = '<div class="empty-state"><h3>No service selected</h3><p>Choose a service from the sidebar to view or edit its configuration.</p></div>';
+    if ($('apiMonitorContent')) $('apiMonitorContent').innerHTML = '<div class="empty-state"><h3>No service selected</h3><p>Choose a service from the sidebar to monitor its API requests.</p></div>';
     $('activityContent').innerHTML = '<div class="empty-state"><h3>No service selected</h3><p>Choose a service from the sidebar to view its lifecycle timeline.</p></div>';
     return;
   }
@@ -3615,8 +3764,17 @@ function renderSecondaryTabs() {
           <div class="config-item config-item--full"><dt>Environment overrides</dt><dd class="measured">${envCount > 0 ? escHtml(Object.keys(active.env).join(', ')) : 'None (inherits system environment)'}</dd></div>
           <div class="config-item"><dt>Service ID</dt><dd class="measured">${escHtml(active.id)}</dd></div>
           <div class="config-item"><dt>Session log buffer</dt><dd>Latest 500 lines (in-memory)</dd></div>
+          <div class="config-item config-item--full">
+            <dt>API Monitor (HTTP preload instrumentation)</dt>
+            <dd style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <span>${active.apiMonitor?.enabled ? `Enabled (${escHtml(active.apiMonitorStatus || 'waiting')})` : 'Disabled (opt-in)'}</span>
+              <button type="button" class="btn btn-sm" onclick="window.ApiMonitor && window.ApiMonitor.toggleEnabled(${!active.apiMonitor?.enabled})">${active.apiMonitor?.enabled ? 'Disable API Monitor' : 'Enable API Monitor'}</button>
+            </dd>
+          </div>
         </dl>`;
     }
+  } else if (currentTab === 'api-monitor') {
+    if (window.ApiMonitor) window.ApiMonitor.render();
   } else if (currentTab === 'activity') {
     const events = (active.logs || [])
       .map(l => ({ raw: l, parsed: parseLogLine(l) }))
@@ -4104,7 +4262,14 @@ document.addEventListener('keydown', e => {
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
+    if ($('sidebarPanel')?.classList.contains('is-collapsed')) toggleDesktopSidebar(false);
     $('serviceSearch').focus();
+    return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    toggleDesktopSidebar();
     return;
   }
 
@@ -4139,11 +4304,37 @@ function updateColBadge() {
   $('colBadge').textContent = `${cols} ${cols === 1 ? 'col' : 'cols'}`;
 }
 
+function toggleDesktopSidebar(forceCollapsed) {
+  const sidebar = $('sidebarPanel');
+  if (!sidebar || window.matchMedia('(max-width: 60rem)').matches) return;
+  const next = typeof forceCollapsed === 'boolean' ? forceCollapsed : !sidebar.classList.contains('is-collapsed');
+  sidebar.classList.toggle('is-collapsed', next);
+  try { localStorage.setItem('lsm_sidebar_collapsed', next ? '1' : '0'); } catch {}
+  const btn = $('btnToggleSidebar');
+  const ic = $('sidebarToggleIcon');
+  if (btn) {
+    btn.title = next ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)';
+    btn.setAttribute('aria-label', next ? 'Expand sidebar' : 'Collapse sidebar');
+  }
+  if (ic) {
+    ic.innerHTML = next
+      ? '<svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>'
+      : '<svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>';
+  }
+  updateColBadge();
+}
+
 function initSidebarResizer() {
   const sidebar = $('sidebarPanel');
   const resizer = $('dragResizer');
-  const minW = 280;
-  const getMaxW = () => Math.max(minW, Math.min(window.innerWidth * 0.58, window.innerWidth - 340));
+  const minW = 228;
+  const getMaxW = () => Math.max(minW, Math.min(window.innerWidth * 0.50, window.innerWidth - 380));
+
+  try {
+    if (localStorage.getItem('lsm_sidebar_collapsed') === '1' && !window.matchMedia('(max-width: 60rem)').matches) {
+      toggleDesktopSidebar(true);
+    }
+  } catch {}
 
   const clampSidebar = () => {
     if (window.matchMedia('(max-width: 60rem)').matches) {
@@ -4158,7 +4349,7 @@ function initSidebarResizer() {
     updateColBadge();
   };
 
-  const saved = localStorage.getItem('lsm_sidebar_width_v2');
+  const saved = localStorage.getItem('lsm_sidebar_width_v3');
   if (saved && !window.matchMedia('(max-width: 60rem)').matches) {
     const w = parseInt(saved, 10);
     if (!isNaN(w)) sidebar.style.width = `${Math.min(getMaxW(), Math.max(minW, w))}px`;
@@ -4189,12 +4380,12 @@ function initSidebarResizer() {
     resizer.classList.remove('dragging');
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
-    localStorage.setItem('lsm_sidebar_width_v2', parseInt(sidebar.style.width, 10));
+    localStorage.setItem('lsm_sidebar_width_v3', parseInt(sidebar.style.width, 10));
     updateColBadge();
   });
   resizer.addEventListener('dblclick', () => {
     sidebar.style.width = '';
-    localStorage.removeItem('lsm_sidebar_width_v2');
+    localStorage.removeItem('lsm_sidebar_width_v3');
     updateColBadge();
   });
   window.addEventListener('resize', clampSidebar);
@@ -4245,6 +4436,7 @@ function initEvents() {
       }
       else if (data.type === 'metrics') applyMetricsUpdate(data.metrics);
       else if (data.type === 'changed') refreshServices();
+      else if (window.ApiMonitor) window.ApiMonitor.handleSseEvent(data);
     } catch {}
   };
   events.onerror = () => setServerOnline(false);
@@ -4406,6 +4598,12 @@ refreshServices();
 initSidebarResizer();
 initEvents();
 setInterval(refreshServices, 5000);
+</script>
+<script src="/api-monitor.js"></script>
+<script>
+if (currentTab === 'api-monitor' && window.ApiMonitor) {
+  window.ApiMonitor.onTabActivated();
+}
 </script>
 </body>
 </html>
