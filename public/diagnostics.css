@@ -1,0 +1,268 @@
+/* Built-in Non-AI Diagnostic Engine Tab — uses theme & density tokens from index.html */
+
+.diag-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.diag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  padding: var(--card-pad);
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+}
+
+.diag-bar-left,
+.diag-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.diag-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-xs);
+}
+
+@media (max-width: 68rem) {
+  .diag-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 38rem) {
+  .diag-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.diag-sum-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  padding: var(--space-xs) var(--space-sm);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+}
+
+.diag-sum-card:hover {
+  background: var(--color-paper-hover);
+  border-color: var(--color-rule-2);
+}
+
+.diag-sum-card.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.diag-sum-label {
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+}
+
+.diag-sum-val {
+  margin-top: 2px;
+  font-family: var(--font-outlier);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.diag-sum-val.crit { color: var(--color-bad); }
+.diag-sum-val.high { color: var(--color-warn); }
+.diag-sum-val.ok { color: var(--color-ok); }
+.diag-sum-val.cool { color: var(--color-cool); }
+
+.diag-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.diag-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+  align-items: start;
+}
+
+.diag-workspace.has-detail {
+  grid-template-columns: minmax(0, 1.2fr) minmax(350px, 1fr);
+}
+
+@container main-panel (max-width: 960px) {
+  .diag-workspace.has-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 78rem) {
+  .diag-workspace.has-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.diag-table-card {
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.diag-table-scroll {
+  overflow-x: auto;
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.diag-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--color-paper-3);
+  color: var(--color-muted);
+  font-weight: 500;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  white-space: nowrap;
+}
+
+.diag-table td {
+  padding: var(--row-pad-y) 10px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  vertical-align: middle;
+  color: var(--color-ink-2);
+}
+
+.diag-row {
+  cursor: pointer;
+}
+
+.diag-row:hover {
+  background: var(--color-paper-hover);
+}
+
+.diag-row.is-selected {
+  background: var(--color-accent-soft);
+}
+
+.diag-row.is-resolved {
+  opacity: 0.7;
+}
+
+.diag-sev-badge {
+  display: inline-block;
+  font-family: var(--font-outlier);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: var(--radius-chip);
+  text-transform: uppercase;
+}
+
+.diag-sev-badge.critical { background: var(--color-bad-soft); color: var(--color-bad); border: 1px solid var(--color-bad); }
+.diag-sev-badge.high { background: var(--color-warn-soft); color: var(--color-warn); border: 1px solid var(--color-warn); }
+.diag-sev-badge.medium { background: var(--color-cool-soft); color: var(--color-cool); border: 1px solid var(--color-cool); }
+.diag-sev-badge.low { background: var(--color-paper-3); color: var(--color-muted); border: 1px solid var(--color-rule); }
+
+.diag-status-pill {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-weight: 500;
+}
+
+.diag-status-pill.active { background: var(--color-bad-soft); color: var(--color-bad); }
+.diag-status-pill.resolved { background: var(--color-ok-soft); color: var(--color-ok); }
+
+.diag-detail-card {
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  padding: var(--card-pad);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  max-height: 760px;
+  overflow-y: auto;
+}
+
+.diag-fact-box {
+  border: var(--rule-hair) solid var(--color-ok);
+  border-left: 3px solid var(--color-ok);
+  background: var(--color-paper-3);
+  border-radius: var(--radius-chip);
+  padding: var(--space-xs) var(--space-sm);
+}
+
+.diag-hypothesis-box {
+  border: var(--rule-hair) dashed var(--color-warn);
+  border-left: 3px solid var(--color-warn);
+  background: var(--color-paper-3);
+  border-radius: var(--radius-chip);
+  padding: var(--space-xs) var(--space-sm);
+}
+
+.diag-fact-box h4,
+.diag-hypothesis-box h4 {
+  margin: 0 0 6px 0;
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.diag-fact-box h4 { color: var(--color-ok); }
+.diag-hypothesis-box h4 { color: var(--color-warn); }
+
+.diag-list {
+  margin: 4px 0 0 16px;
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--color-ink-2);
+}
+
+.diag-list li {
+  margin-bottom: 4px;
+}
+
+.diag-approx-tag {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-chip);
+  border: var(--rule-hair) solid var(--color-warn);
+  color: var(--color-warn);
+  margin-left: 4px;
+}
+
+@container main-panel (max-width: 700px) {
+  .diag-table th:nth-child(4),
+  .diag-table td:nth-child(4),
+  .diag-table th:nth-child(6),
+  .diag-table td:nth-child(6) {
+    display: none;
+  }
+}

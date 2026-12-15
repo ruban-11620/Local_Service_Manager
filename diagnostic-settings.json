@@ -1,0 +1,35 @@
+{
+  "enabled": true,
+  "latency": {
+    "normalMaxMs": 300,
+    "moderateMaxMs": 1000,
+    "slowMaxMs": 3000
+  },
+  "responseSize": {
+    "largeResponseBytes": 524288,
+    "largeRequestBytes": 262144
+  },
+  "resources": {
+    "highMemoryBytes": 1073741824,
+    "highCpuPct": 85,
+    "sustainedSamples": 3,
+    "memoryGrowthSamples": 5,
+    "memoryGrowthMinBytes": 67108864,
+    "restartLoopCount": 3,
+    "restartLoopWindowMs": 120000
+  },
+  "patterns": {
+    "duplicateWindowMs": 10000,
+    "highFrequencyCount": 30,
+    "highFrequencyWindowMs": 60000,
+    "failureRateThresholdPct": 25,
+    "failureRateMinRequests": 5
+  },
+  "dedupWindowMs": 300000,
+  "retentionLimit": 500,
+  "logWindowMs": 5000,
+  "notifySeverities": [
+    "critical",
+    "high"
+  ]
+}

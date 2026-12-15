@@ -94,13 +94,17 @@ pause
 
 - **Fleet Controls**: Start, stop, or restart individual services, or use **Start all** / **Stop all** from the top bar.
 - **Live Console Output**: Streams real-time `stdout` and `stderr` line-by-line over Server-Sent Events (latest `500` lines kept in memory per service) with ANSI color rendering, clickable URLs (plus a quick **Open** link when a local port is detected), text search with match highlights, log level filtering (`Info`, `Success`, `Warning`, `Error`, `Exit`), line wrap toggle, auto-scroll toggle (auto-pauses when scrolling up), one-click **Copy** (visible filtered lines), and `.log` file download.
-- **Live Process Telemetry**: Tracks Command, Process status (`Running` / `Stopped`), Last exit code, live Uptime, and live **Memory usage** across the entire spawned process tree (sampled every 3 seconds via `Win32_Process` on Windows or `ps` on Linux/macOS).
-- **API Monitor & AI Debugging**: Dedicated **API Monitor** tab per service (`Logs | Configuration | API Monitor | Activity`) powered by a zero-dependency Node.js HTTP preload (`api-preload.js`):
+- **Live Process Telemetry**: Tracks Command, Process status (`Running` / `Stopped`), Last exit code, live Uptime, live **Memory usage**, and live **CPU %** across the entire spawned process tree (sampled every 3 seconds via `Win32_Process` on Windows or `ps` on Linux/macOS).
+- **API Monitor & AI Debugging**: Dedicated **API Monitor** tab per service (`Logs | Configuration | API Monitor | Diagnostics | Activity`) powered by a zero-dependency Node.js HTTP preload (`api-preload.js`):
   - **Opt-in per service**: Toggle **Monitor APIs** in the API Monitor or Configuration tab (and start/restart the service) to inject `NODE_OPTIONS=--require=.../api-preload.js` safely across CommonJS, ESM, and `nodemon`.
   - **Failure & Abort Detection**: Classifies `2xx`, `3xx`, `4xx`, `5xx`, aborted requests, and client-reported network failures.
   - **Latency & Payload Diagnostics**: Configurable thresholds (Normal `<300ms`, Moderate `300–1000ms`, Slow `1000–3000ms`, Critical `>=3000ms`), TTFB/write timing, large response warnings, P50/P95/P99 latency, and duplicate API call detection.
   - **AI Debugging Context**: One-click **Copy AI Context**, **Copy Error Details**, **Copy Request ID**, **Copy Related Logs**, and **Copy Frontend Trace** generating a structured Markdown prompt ready for Codex, Claude Code, or Antigravity.
   - **Angular Frontend Attribution (Optional)**: See [`examples/angular-integration/README.md`](./examples/angular-integration/README.md) for drop-in `HttpClient` interceptor, `HttpContext` attribution helpers, and automatic localhost `.js.map` source-map resolution.
+- **Built-in Non-AI Diagnostic Engine**: Dedicated **Diagnostics** tab (`diagnostics/`) using purely local, deterministic rules—zero external AI APIs or npm dependencies:
+  - **API, Latency & Pattern Rules**: Classifies `400`–`504`, aborted, and network failures; flags slow/critical latency, large payloads, duplicate/high-frequency call bursts, and elevated endpoint failure rates; distinguishes observed facts from rule hypotheses.
+  - **Service Health & Resource Rules**: Detects unexpected process exits (ignoring user-requested stops), crash/restart loops, sustained high CPU/memory, and potential memory growth trends over rolling samples.
+  - **Deduplication, Lifecycle & Prompt Export**: Deduplicates repeated occurrences, supports resolving/reopening issues, persists thresholds in `diagnostic-settings.json`, streams `diagnostic:*` events via SSE, and generates secret-redacted **Copy Prompt** briefs ready for external coding agents.
 - **Lifecycle Activity**: Dedicated **Activity** tab showing recent start, stop, exit, and error events.
 - **Themes & Workspace Preferences**: Click the theme button in the top bar to pick from **9 colourways** (6 dark: `Graphite`, `Obsidian`, `Amber room`, `Nordic`, `Phosphor`, `Crimson lab`; 3 light: `Paper`, `Blueprint`, `Mint paper`), adjust workspace density (`Compact`, `Default`, `Spacious`), change console font size (`12px`, `14px`, `16px`), and toggle line numbers or level tags.
 - **Responsive Layout**: Resizable sidebar on desktop (double-click divider to reset) and a collapsible Services drawer on mobile/tablet screens. Active service and tab state sync to the URL (`?service=...&tab=...`).
@@ -110,6 +114,7 @@ pause
 | Shortcut | Action |
 | --- | --- |
 | `/` or `Ctrl + K` / `Cmd + K` | Focus service search |
+| `Ctrl + B` / `Cmd + B` | Collapse / expand services sidebar |
 | `↑` / `↓` | Switch between visible services |
 | `Escape` | Clear focused search or close menus/dialogs |
 
@@ -128,5 +133,5 @@ pause
 Run syntax checks and the zero-dependency Node test suite:
 
 ```powershell
-node --test tests/api-monitor.test.js
+node --test tests/api-monitor.test.js tests/diagnostic-engine.test.js
 ```

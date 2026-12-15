@@ -1,11 +1,13 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { spawn, execFile, execFileSync } = require("node:child_process");
 const { validateBackendEvent, validateFrontendEvent } = require("./api-monitor/request-tracker");
 const { normalizeApiMonitorConfig, ApiEventStore } = require("./api-monitor/event-store");
 const { SourceMapResolver, correlateLogs } = require("./api-monitor/correlation");
 const { filterEventsByWindow, computeStats, detectDuplicates, investigateLatency, generateAiContext } = require("./api-monitor/diagnostics");
+const { DiagnosticEngine } = require("./diagnostics/diagnostic-engine");
 
 const HOST = "127.0.0.1";
 const PORT = process.env.LSM_PORT !== undefined && Number.isFinite(Number(process.env.LSM_PORT))
@@ -16,14 +18,22 @@ const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, "public");
 const DATA_FILE = process.env.LSM_DATA_FILE ? path.resolve(process.env.LSM_DATA_FILE) : path.join(ROOT, "services.json");
 const PIDS_FILE = process.env.LSM_PIDS_FILE ? path.resolve(process.env.LSM_PIDS_FILE) : path.join(ROOT, ".pids.json");
+const DIAG_SETTINGS_FILE = process.env.LSM_DIAG_SETTINGS_FILE
+  ? path.resolve(process.env.LSM_DIAG_SETTINGS_FILE)
+  : path.join(ROOT, "diagnostic-settings.json");
 const PRELOAD_SCRIPT = path.join(ROOT, "api-preload.js");
 const MAX_LOG_LINES = 500;
+const CPU_COUNT = Math.max(1, os.cpus()?.length || 1);
 
 let services = [];
 const processes = new Map();
 const clients = new Set();
 const apiEventStore = new ApiEventStore();
 const sourceMapResolver = new SourceMapResolver();
+const diagnosticEngine = new DiagnosticEngine({
+  settingsFilePath: DIAG_SETTINGS_FILE,
+  emitEvent: payload => broadcast(payload)
+});
 
 function normalizeEnv(rawEnv) {
   if (!rawEnv) return undefined;
@@ -161,26 +171,63 @@ function sampleProcessMetrics() {
 
   const applySample = (byPid, childrenByParent) => {
     const metrics = {};
+    const now = Date.now();
     let pidFileChanged = false;
     for (const { id, pid, child } of targets) {
       if (processes.get(id) !== child) continue;
       const seen = new Set();
       const queue = [pid];
       let totalBytes = 0;
+      let totalCpuMs = 0;
+      let hasCpuTime = false;
+      let sumPcpu = 0;
+      let hasPcpu = false;
       const descendants = [];
+      const curCpuByPid = new Map();
       while (queue.length > 0) {
         const cur = queue.shift();
         if (seen.has(cur)) continue;
         seen.add(cur);
         const info = byPid.get(cur);
-        if (info) totalBytes += info.bytes;
+        if (info) {
+          totalBytes += info.bytes;
+          if (typeof info.cpuMs === "number") {
+            totalCpuMs += info.cpuMs;
+            curCpuByPid.set(cur, info.cpuMs);
+            hasCpuTime = true;
+          }
+          if (typeof info.pcpu === "number") {
+            sumPcpu += info.pcpu;
+            hasPcpu = true;
+          }
+        }
         if (cur !== pid) descendants.push(cur);
         const kids = childrenByParent.get(cur);
         if (kids) {
           for (const k of kids) if (!seen.has(k)) queue.push(k);
         }
       }
+      let cpuPct = null;
+      if (hasCpuTime) {
+        if (child._prevCpuByPid && child._prevCpuSampleTs) {
+          const wallDeltaMs = Math.max(100, now - child._prevCpuSampleTs);
+          let cpuDeltaMs = 0;
+          for (const [p, ms] of curCpuByPid.entries()) {
+            const prevMs = child._prevCpuByPid.get(p);
+            if (typeof prevMs === "number" && ms >= prevMs) {
+              cpuDeltaMs += (ms - prevMs);
+            }
+          }
+          cpuPct = Math.min(100, Math.max(0, Math.round((cpuDeltaMs / (wallDeltaMs * CPU_COUNT)) * 1000) / 10));
+        }
+        child._prevCpuByPid = curCpuByPid;
+        child._prevCpuSampleTs = now;
+      } else if (hasPcpu) {
+        cpuPct = Math.min(100, Math.max(0, Math.round((sumPcpu / CPU_COUNT) * 10) / 10));
+      }
+
       child._memoryBytes = totalBytes;
+      child._cpuPct = cpuPct;
       child._pidCount = seen.has(pid) && byPid.has(pid) ? seen.size : descendants.length;
       if (descendants.length > 0) {
         const prevKey = (child._descendants || []).join(",");
@@ -190,7 +237,13 @@ function sampleProcessMetrics() {
           pidFileChanged = true;
         }
       }
-      metrics[id] = { memoryBytes: child._memoryBytes, pidCount: child._pidCount };
+      metrics[id] = { memoryBytes: child._memoryBytes, cpuPct: child._cpuPct, pidCount: child._pidCount };
+      const svc = services.find(s => s.id === id);
+      if (svc && seen.has(pid) && byPid.has(pid)) {
+        setImmediate(() => {
+          diagnosticEngine.onProcessMetrics(svc, { ts: now, memoryBytes: totalBytes, cpuPct });
+        });
+      }
     }
     if (pidFileChanged) writePidFile();
     if (Object.keys(metrics).length > 0) broadcast({ type: "metrics", metrics });
@@ -199,7 +252,7 @@ function sampleProcessMetrics() {
   if (process.platform === "win32") {
     execFile("powershell", [
       "-NoProfile", "-NonInteractive", "-Command",
-      "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId),$($_.WorkingSetSize)\" }"
+      "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId),$($_.WorkingSetSize),$($_.KernelModeTime),$($_.UserModeTime)\" }"
     ], { encoding: "utf8", windowsHide: true, timeout: 6000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       metricsSampling = false;
       if (err || !stdout) return;
@@ -207,19 +260,22 @@ function sampleProcessMetrics() {
       const childrenByParent = new Map();
       for (const line of stdout.split(/\r?\n/)) {
         const parts = line.trim().split(",");
-        if (parts.length !== 3) continue;
+        if (parts.length < 3) continue;
         const pid = Number(parts[0]);
         const ppid = Number(parts[1]);
         const bytes = Number(parts[2]) || 0;
+        const kTicks = Number(parts[3]);
+        const uTicks = Number(parts[4]);
+        const cpuMs = (Number.isFinite(kTicks) && Number.isFinite(uTicks)) ? (kTicks + uTicks) / 10_000 : null;
         if (!pid) continue;
-        byPid.set(pid, { ppid, bytes });
+        byPid.set(pid, { ppid, bytes, cpuMs });
         if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
         childrenByParent.get(ppid).push(pid);
       }
       applySample(byPid, childrenByParent);
     });
   } else {
-    execFile("ps", ["-eo", "pid=,ppid=,rss="], { encoding: "utf8", timeout: 4000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    execFile("ps", ["-eo", "pid=,ppid=,rss=,pcpu="], { encoding: "utf8", timeout: 4000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       metricsSampling = false;
       if (err || !stdout) return;
       const byPid = new Map();
@@ -230,8 +286,9 @@ function sampleProcessMetrics() {
         const pid = Number(parts[0]);
         const ppid = Number(parts[1]);
         const bytes = (Number(parts[2]) || 0) * 1024;
+        const pcpu = parts.length >= 4 && Number.isFinite(Number(parts[3])) ? Number(parts[3]) : null;
         if (!pid) continue;
-        byPid.set(pid, { ppid, bytes });
+        byPid.set(pid, { ppid, bytes, pcpu });
         if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
         childrenByParent.get(ppid).push(pid);
       }
@@ -330,7 +387,7 @@ function stripAnsiControl(str) {
   return String(str || "").replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g, "");
 }
 
-function log(id, message) {
+function log(id, message, { internal = false } = {}) {
   const service = services.find(s => s.id === id);
   if (!service) return;
   service.logs ||= [];
@@ -340,8 +397,9 @@ function log(id, message) {
   if (!cleanMsg || !plain.trim()) return;
   const line = `[${new Date().toLocaleTimeString()}] ${cleanMsg}`;
   const now = Date.now();
+  const logEntry = { ts: now, raw: line, clean: `[${new Date(now).toLocaleTimeString()}] ${plain}` };
   service.logs.push(line);
-  service.logMeta.push({ ts: now, raw: line, clean: `[${new Date(now).toLocaleTimeString()}] ${plain}` });
+  service.logMeta.push(logEntry);
   if (service.logs.length > MAX_LOG_LINES) service.logs.splice(0, service.logs.length - MAX_LOG_LINES);
   if (service.logMeta.length > MAX_LOG_LINES) service.logMeta.splice(0, service.logMeta.length - MAX_LOG_LINES);
   if (!/\/v1\/traces\b|otlp|tracing initialized/i.test(plain)) {
@@ -354,6 +412,11 @@ function log(id, message) {
     }
   }
   broadcast({ type: "log", id, line });
+  if (!internal) {
+    setImmediate(() => {
+      diagnosticEngine.onLogLine(logEntry, service, apiEventStore.getEvents(id));
+    });
+  }
 }
 
 function createLineLogger(id) {
@@ -405,6 +468,7 @@ function publicService(s) {
     if (ev.isFailed) failedCount++;
     if (ev.isSlow) slowCount++;
   }
+  const diagSummary = diagnosticEngine.store.getSummary(s.id);
   return {
     id: s.id,
     name: s.name,
@@ -417,6 +481,8 @@ function publicService(s) {
     apiEventCount: apiState.events.length,
     apiFailedCount: failedCount,
     apiSlowCount: slowCount,
+    diagnosticActiveCount: diagSummary.active,
+    diagnosticCriticalCount: diagSummary.critical,
     detectedPort: s.detectedPort || null,
     status: proc ? "running" : "stopped",
     pid: proc ? (proc.pid ?? null) : null,
@@ -424,6 +490,7 @@ function publicService(s) {
     lastExitCode: s.lastExitCode ?? null,
     lastExitSignal: s.lastExitSignal ?? null,
     memoryBytes: proc ? (proc._memoryBytes ?? null) : null,
+    cpuPct: proc ? (proc._cpuPct ?? null) : null,
     pidCount: proc ? (proc._pidCount ?? 0) : 0,
     logs: s.logs || []
   };
@@ -563,7 +630,7 @@ function startService(service) {
 
   service.lastExitCode = null;
   service.lastExitSignal = null;
-  log(service.id, `Starting: ${cmd} (${service.cwd})${monitorCfg.enabled ? " [API Monitor enabled]" : ""}`);
+  log(service.id, `Starting: ${cmd} (${service.cwd})${monitorCfg.enabled ? " [API Monitor enabled]" : ""}`, { internal: true });
   const child = spawn(cmd, [], {
     cwd: service.cwd,
     shell: true,
@@ -573,6 +640,7 @@ function startService(service) {
   });
   child._startedAt = Date.now();
   child._apiMonitorActive = preloadInjected;
+  child._stopRequested = false;
   processes.set(service.id, child);
   writePidFile();
   trackDescendants(service.id, child);
@@ -596,7 +664,15 @@ function startService(service) {
         command: service.command
       });
       writePidFile();
-      log(service.id, `Process exited (code=${code}, signal=${signal || "none"}).`);
+      log(service.id, `Process exited (code=${code}, signal=${signal || "none"}).`, { internal: true });
+      const exitInfo = {
+        code,
+        signal: signal || null,
+        stopRequested: Boolean(child._stopRequested),
+        uptimeMs: child._startedAt ? Date.now() - child._startedAt : null,
+        timestampMs: Date.now()
+      };
+      setImmediate(() => diagnosticEngine.onProcessExit(service, exitInfo));
       broadcast({ type: "changed" });
     }
   });
@@ -606,7 +682,8 @@ function startService(service) {
 function stopService(id) {
   const child = processes.get(id);
   if (!child) return Promise.resolve(false);
-  log(id, "Stop requested...");
+  child._stopRequested = true;
+  log(id, "Stop requested...", { internal: true });
   return new Promise(resolve => {
     let settled = false;
     const finish = () => {
@@ -772,6 +849,9 @@ async function handle(req, res) {
     const stored = apiEventStore.recordBackendEvent(event, { ...cfg, serviceName: service.name });
     maybeResolveSourceMapAsync(service.id, stored);
     broadcast({ type: "api-event", serviceId: service.id, event: stored });
+    setImmediate(() => {
+      diagnosticEngine.onApiEvent(stored, service, apiEventStore.getEvents(service.id));
+    });
     return send(res, 202, { ok: true, id: stored.id });
   }
 
@@ -787,6 +867,14 @@ async function handle(req, res) {
         type: result.createdNetworkError ? "api-event" : "api-event-updated",
         serviceId: result.updatedServiceId,
         event: result.matchedEvent
+      });
+      const svc = services.find(s => s.id === result.updatedServiceId);
+      setImmediate(() => {
+        if (result.createdNetworkError && svc) {
+          diagnosticEngine.onApiEvent(result.matchedEvent, svc, apiEventStore.getEvents(svc.id));
+        } else {
+          diagnosticEngine.onApiEventUpdated(result.matchedEvent);
+        }
       });
     }
     return sendWithHeaders(res, 202, { ok: true, correlated: Boolean(result.matchedEvent) }, cors);
@@ -1019,11 +1107,90 @@ async function handle(req, res) {
     });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/diagnostics/summary") {
+    const serviceId = url.searchParams.get("serviceId") || "all";
+    return send(res, 200, {
+      enabled: diagnosticEngine.getSettings().enabled,
+      summary: diagnosticEngine.store.getSummary(serviceId)
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/diagnostics/settings") {
+    return send(res, 200, diagnosticEngine.getSettings());
+  }
+
+  if ((req.method === "PUT" || req.method === "PATCH") && url.pathname === "/api/diagnostics/settings") {
+    const body = await readBody(req);
+    const saved = diagnosticEngine.updateSettings(body);
+    return send(res, 200, saved);
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/diagnostics/rules") {
+    return send(res, 200, diagnosticEngine.ruleEngine.listRules());
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/diagnostics/issues") {
+    const serviceId = url.searchParams.get("serviceId") || "all";
+    const issues = diagnosticEngine.store.listIssues({
+      serviceId,
+      severity: url.searchParams.get("severity") || "all",
+      category: url.searchParams.get("category") || "all",
+      status: url.searchParams.get("status") || "all",
+      windowMs: url.searchParams.get("window") || "all",
+      q: url.searchParams.get("q") || ""
+    });
+    return send(res, 200, {
+      enabled: diagnosticEngine.getSettings().enabled,
+      summary: diagnosticEngine.store.getSummary(serviceId),
+      issues
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/diagnostics/clear") {
+    const body = await readBody(req).catch(() => ({}));
+    const removed = diagnosticEngine.store.clearIssues({
+      onlyResolved: Boolean(body?.onlyResolved),
+      serviceId: body?.serviceId && body.serviceId !== "all" ? body.serviceId : null
+    });
+    diagnosticEngine.broadcastSummary();
+    return send(res, 200, { ok: true, removed });
+  }
+
+  const diagActionMatch = url.pathname.match(/^\/api\/diagnostics\/issues\/([^/]+)\/(resolve|reopen|prompt)$/);
+  if (diagActionMatch) {
+    const [, issueId, action] = diagActionMatch;
+    if (action === "prompt" && req.method === "GET") {
+      const prompt = diagnosticEngine.generatePrompt(issueId);
+      if (prompt === null) return send(res, 404, { error: "Diagnostic issue not found." });
+      return send(res, 200, { issueId, prompt });
+    }
+    if (action === "resolve" && req.method === "POST") {
+      const issue = diagnosticEngine.resolveIssue(issueId);
+      if (!issue) return send(res, 404, { error: "Diagnostic issue not found." });
+      return send(res, 200, { issue });
+    }
+    if (action === "reopen" && req.method === "POST") {
+      const issue = diagnosticEngine.reopenIssue(issueId);
+      if (!issue) return send(res, 404, { error: "Diagnostic issue not found." });
+      return send(res, 200, { issue });
+    }
+  }
+
+  const diagIssueMatch = url.pathname.match(/^\/api\/diagnostics\/issues\/([^/]+)$/);
+  if (req.method === "GET" && diagIssueMatch) {
+    const issueId = diagIssueMatch[1];
+    const issue = diagnosticEngine.store.getIssue(issueId);
+    if (!issue) return send(res, 404, { error: "Diagnostic issue not found." });
+    const prompt = diagnosticEngine.generatePrompt(issueId);
+    return send(res, 200, { issue, prompt });
+  }
+
   if (req.method === "DELETE" && url.pathname.startsWith("/api/services/")) {
     const id = url.pathname.split("/").pop();
     if (processes.has(id)) return send(res, 409, { error: "Stop the service before removing it." });
     services = services.filter(s => s.id !== id);
     apiEventStore.deleteService(id);
+    diagnosticEngine.deleteService(id);
     save();
     broadcast({ type: "changed" });
     return send(res, 200, { ok: true });

@@ -1498,6 +1498,7 @@ code.measured {
   display: flex;
 }
 #tabPane-api-monitor,
+#tabPane-diagnostics,
 #tabPane-config,
 #tabPane-activity {
   overflow-y: auto;
@@ -2628,6 +2629,7 @@ dialog.modal-dialog::backdrop {
 
 </style>
 <link rel="stylesheet" href="/api-monitor.css">
+<link rel="stylesheet" href="/diagnostics.css">
 <script>
 (function () {
   try {
@@ -2817,6 +2819,11 @@ dialog.modal-dialog::backdrop {
         API Monitor
         <span class="tab-count measured" id="apiMonitorCount" hidden>0</span>
       </button>
+      <button type="button" role="tab" aria-selected="false" class="nav-tab" id="tabBtn-diagnostics" onclick="switchTab('diagnostics')">
+        <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
+        Diagnostics
+        <span class="tab-count measured" id="diagnosticsCount" hidden>0</span>
+      </button>
       <button type="button" role="tab" aria-selected="false" class="nav-tab" id="tabBtn-activity" onclick="switchTab('activity')">
         <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg></span>
         Activity
@@ -2925,7 +2932,12 @@ dialog.modal-dialog::backdrop {
       <div id="apiMonitorContent"></div>
     </div>
 
-    <!-- TAB 4: ACTIVITY -->
+    <!-- TAB 4: DIAGNOSTICS -->
+    <div class="tab-pane" id="tabPane-diagnostics" role="tabpanel" aria-labelledby="tabBtn-diagnostics">
+      <div id="diagnosticsContent"></div>
+    </div>
+
+    <!-- TAB 5: ACTIVITY -->
     <div class="tab-pane" id="tabPane-activity" role="tabpanel" aria-labelledby="tabBtn-activity">
       <div class="panel-card" id="activityContent"></div>
     </div>
@@ -2985,6 +2997,25 @@ dialog.modal-dialog::backdrop {
       <button type="button" class="btn" onclick="closeConfirmRemove()">Cancel</button>
       <button type="button" class="btn btn-danger" id="btnConfirmRemove">Remove service</button>
     </div>
+  </div>
+</dialog>
+
+<dialog class="modal-dialog" id="diagSettingsModal" onclick="if(event.target===this && window.DiagnosticsUI)window.DiagnosticsUI.closeSettings()">
+  <div class="modal-card" style="max-width: 640px;">
+    <div class="modal-head">
+      <h2>Diagnostic Engine Settings</h2>
+      <button type="button" class="btn btn-quiet btn-icon-sm" onclick="window.DiagnosticsUI && window.DiagnosticsUI.closeSettings()" aria-label="Close dialog">
+        <span class="icon icon-sm"><svg aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>
+      </button>
+    </div>
+    <p class="modal-desc">Configure deterministic, local-only diagnostic rules, thresholds, retention, and toast alerts. Settings persist to <code class="measured">diagnostic-settings.json</code>.</p>
+    <form onsubmit="window.DiagnosticsUI && window.DiagnosticsUI.saveSettings(event)">
+      <div id="diagSettingsFormBody"></div>
+      <div class="modal-foot" style="margin-top: 14px;">
+        <button type="button" class="btn" onclick="window.DiagnosticsUI && window.DiagnosticsUI.closeSettings()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save settings</button>
+      </div>
+    </form>
   </div>
 </dialog>
 
@@ -3080,9 +3111,10 @@ function formatMemoryReadout(service) {
   }
   const formatted = formatBytes(service.memoryBytes);
   const procs = service.pidCount > 1 ? ` (${service.pidCount} procs)` : '';
+  const cpu = typeof service.cpuPct === 'number' ? ` · ${service.cpuPct}% CPU` : '';
   return {
-    text: `${formatted}${procs}`,
-    title: `Working set RAM across ${service.pidCount || 1} process(es)`
+    text: `${formatted}${procs}${cpu}`,
+    title: `Working set RAM across ${service.pidCount || 1} process(es)${cpu}`
   };
 }
 
@@ -3155,7 +3187,7 @@ function readUrlState() {
     const svc = params.get('service');
     const tab = params.get('tab');
     if (svc) activeServiceId = svc;
-    if (tab && ['logs', 'config', 'api-monitor', 'activity'].includes(tab)) currentTab = tab;
+    if (tab && ['logs', 'config', 'api-monitor', 'diagnostics', 'activity'].includes(tab)) currentTab = tab;
   } catch {}
 }
 
@@ -3542,13 +3574,14 @@ function selectService(id) {
   }
   syncUrlState();
   if (window.ApiMonitor) window.ApiMonitor.onServiceSelected(id);
+  if (window.DiagnosticsUI) window.DiagnosticsUI.onServiceSelected(id);
   renderServiceCards();
   renderActiveDetails(true);
 }
 
 function switchTab(tab) {
   currentTab = tab;
-  ['logs', 'config', 'api-monitor', 'activity'].forEach(t => {
+  ['logs', 'config', 'api-monitor', 'diagnostics', 'activity'].forEach(t => {
     const btn = $(`tabBtn-${t}`);
     if (!btn) return;
     btn.classList.toggle('active', t === tab);
@@ -3560,6 +3593,9 @@ function switchTab(tab) {
   renderSecondaryTabs();
   if (tab === 'api-monitor' && window.ApiMonitor) {
     window.ApiMonitor.onTabActivated();
+  }
+  if (tab === 'diagnostics' && window.DiagnosticsUI) {
+    window.DiagnosticsUI.onTabActivated();
   }
 }
 
@@ -3643,6 +3679,17 @@ function renderActiveDetails(forceScroll = false) {
       apimBadge.hidden = false;
     } else {
       apimBadge.hidden = true;
+    }
+  }
+
+  const diagBadge = $('diagnosticsCount');
+  if (diagBadge) {
+    if ((active.diagnosticActiveCount || 0) > 0) {
+      diagBadge.textContent = active.diagnosticActiveCount;
+      diagBadge.classList.toggle('has-alerts', (active.diagnosticCriticalCount || 0) > 0);
+      diagBadge.hidden = false;
+    } else {
+      diagBadge.hidden = true;
     }
   }
 
@@ -3775,6 +3822,8 @@ function renderSecondaryTabs() {
     }
   } else if (currentTab === 'api-monitor') {
     if (window.ApiMonitor) window.ApiMonitor.render();
+  } else if (currentTab === 'diagnostics') {
+    if (window.DiagnosticsUI) window.DiagnosticsUI.render();
   } else if (currentTab === 'activity') {
     const events = (active.logs || [])
       .map(l => ({ raw: l, parsed: parseLogLine(l) }))
@@ -4399,6 +4448,7 @@ function applyMetricsUpdate(metrics) {
     const m = metrics[s.id];
     if (m) {
       s.memoryBytes = m.memoryBytes;
+      s.cpuPct = m.cpuPct ?? null;
       s.pidCount = m.pidCount;
     }
     if (s.status === 'running' && typeof s.memoryBytes === 'number') {
@@ -4436,7 +4486,10 @@ function initEvents() {
       }
       else if (data.type === 'metrics') applyMetricsUpdate(data.metrics);
       else if (data.type === 'changed') refreshServices();
-      else if (window.ApiMonitor) window.ApiMonitor.handleSseEvent(data);
+      else {
+        if (window.ApiMonitor) window.ApiMonitor.handleSseEvent(data);
+        if (window.DiagnosticsUI) window.DiagnosticsUI.handleSseEvent(data);
+      }
     } catch {}
   };
   events.onerror = () => setServerOnline(false);
@@ -4570,6 +4623,11 @@ function renderPreferencesPopover() {
         <span>Show level tags</span>
         <span class="switch ${uiPrefs.showLevels ? 'on' : ''}" aria-hidden="true"></span>
       </button>
+    </div>
+    <div class="dropdown-sep" role="separator"></div>
+    <div class="prefs-section">
+      <div class="prefs-heading">Diagnostic engine</div>
+      <button type="button" class="btn btn-sm" style="width:100%;" onclick="closeContextMenu(); window.DiagnosticsUI && window.DiagnosticsUI.openSettings()">Configure diagnostic thresholds…</button>
     </div>`;
 }
 
@@ -4600,9 +4658,13 @@ initEvents();
 setInterval(refreshServices, 5000);
 </script>
 <script src="/api-monitor.js"></script>
+<script src="/diagnostics.js"></script>
 <script>
 if (currentTab === 'api-monitor' && window.ApiMonitor) {
   window.ApiMonitor.onTabActivated();
+}
+if (currentTab === 'diagnostics' && window.DiagnosticsUI) {
+  window.DiagnosticsUI.onTabActivated();
 }
 </script>
 </body>
